@@ -4,6 +4,7 @@ import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups,
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
+import { syncNutrition, importNutritionBackup, nutritionKey, nutritionView, NUTRITION_URL } from './nutrition.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -60,6 +61,15 @@ async function readCardio(file) {
     c.from = `Read by ${j.model.split('/').pop()}${j.swapped ? ' (your coach model can\'t see images)' : ''}${j.avg_pace ? ` · pace ${j.avg_pace}` : ''}. Check the numbers, then log.`;
   } catch (e) { toast(e.message, 5000); }
   ui.reading = false; if ($('#sheet').classList.contains('on')) cardioSheet();
+}
+
+function nutritionCard() {
+  const nv = nutritionView(), bw = +latestWeight() || 0;
+  if (!nv) return `<section class="card"><div class="head"><h2>Fuel</h2><a class="link" href="${NUTRITION_URL}">Open Nutrition ›</a></div><p class="muted small">Log food in your Nutrition app and it shows up here and in what the coach reads. If the two apps are separate home-screen icons they can't see each other's data: export a backup from Nutrition and import it under You → Data.</p></section>`;
+  const t = nv.target, d = nv.today, meter = (label, v, goal, unit) => `<div class="fuel"><span>${label}</span><b>${v ?? '—'}<small>${goal ? ` / ${goal}` : ''} ${unit}</small></b><div class="bt"><i style="width:${goal && v ? Math.min(100, v / goal * 100) : 0}%"></i></div></div>`;
+  return `<section class="card"><div class="head"><h2>Fuel</h2><a class="link" href="${NUTRITION_URL}">Open Nutrition ›</a></div>
+  ${d && d.n ? `<div class="two">${meter('Protein today', d.p, t?.p, 'g')}${meter('Energy today', d.kcal, t?.kcal, 'kcal')}</div>${d.unmeasured ? `<p class="muted small">Plus ${d.unmeasured} thing${d.unmeasured > 1 ? 's' : ''} eaten without numbers.</p>` : ''}` : `<p class="muted">Nothing logged today${t ? ` · reference ${t.p} g protein, ${t.kcal} kcal` : ''}.</p>`}
+  <p class="muted small">Last 7 days: ${nv.logged}/7 tracked${nv.avgP ? ` · ${nv.avgP} g protein${bw && U() === 'lb' ? ` (${(nv.avgP / bw).toFixed(2)} g/lb)` : ''} and ${nv.avgKcal} kcal on tracked days` : ''}${nv.source === 'file' ? ` · from a backup imported ${new Date(nv.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}</p></section>`;
 }
 
 // ---------- barbell loading picture ----------
@@ -139,6 +149,7 @@ function vToday() {
   </section>
   ${d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${estMinutes(d.exercises)} min · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${planRows(d.exercises)}
     <button class="btn primary big" data-a="startDraft">Start workout</button><div class="row"><button class="btn ghost" data-a="draftTpl">Save as template</button><button class="btn ghost" data-a="draftDrop">Discard</button></div></section>` : ''}
+  ${nutritionCard()}
   <section class="card"><div class="head"><h2>Templates</h2><button class="link" data-a="tplNew">+ New</button></div>
     ${S.templates.length ? `<div class="list">${S.templates.map(t => `<button class="item" data-a="tplOpen" data-id="${t.id}"><div><b>${esc(t.name)}</b><span class="muted small">${t.exercises.map(e => esc(exById(e.exId).name)).join(', ')}</span></div><span class="chev">›</span></button>`).join('')}</div>` : '<p class="muted small">No templates. Build one, or ask the coach to.</p>'}
     <button class="btn ghost wide" data-a="ask" data-q="Look at my saved templates and my log. Tell me what's wrong with the current split, then design a better week for hypertrophy with my equipment and give me the first session.">Have the coach rebuild my split</button>
@@ -241,7 +252,7 @@ function vYou() {
   </section>
   <section class="card"><h2>Coach</h2>
     <label class="field"><span>OpenRouter API key</span><input type="password" autocomplete="off" data-bind="ai.key" value="${esc(S.ai.key)}" placeholder="sk-or-…"></label>
-    <p class="muted small">Stored only in this browser and sent only to openrouter.ai. Get one at openrouter.ai/keys.</p>
+    ${nutritionKey() && !S.ai.key ? '<button class="btn wide" data-a="keyBorrow">Use the key from my Nutrition app</button>' : ''}<p class="muted small">Stored only in this browser and sent only to openrouter.ai. Get one at openrouter.ai/keys.</p>
     <div class="field"><span>Model</span><button class="item boxed" data-a="modelSheet"><div><b>${esc(S.ai.model)}</b><span class="muted small">Tap to browse every model on OpenRouter</span></div><span class="chev">›</span></button></div>
     <div class="field"><span>Tone</span>${chips('ai.tone', [['blunt', 'Blunt'], ['balanced', 'Balanced'], ['gentle', 'Gentle']], S.ai.tone)}</div>
   </section>
@@ -253,6 +264,7 @@ function vYou() {
     <div class="list">
       <label class="item"><div><b>Import Strong history</b><span class="muted small">Strong → Settings → Export Data, then pick the CSV</span></div><span class="chev">›</span><input type="file" accept=".csv,text/csv" data-file="strong" hidden></label>
       <label class="item"><div><b>Import Withings weight or sleep</b><span class="muted small">Withings app → Settings → Download my data → weight.csv / sleep.csv</span></div><span class="chev">›</span><input type="file" accept=".csv,text/csv" data-file="withings" hidden></label>
+      <label class="item"><div><b>Import Nutrition backup</b><span class="muted small">${S.nutrition ? (S.nutrition.source === 'live' ? 'Linked live in this browser — no import needed' : `Last imported ${new Date(S.nutrition.at).toLocaleDateString()}`) : 'Nutrition → Data → Export, then pick the file'}</span></div><span class="chev">›</span><input type="file" accept=".json,application/json" data-file="nutrition" hidden></label>
       <button class="item" data-a="exportData"><div><b>Export backup</b><span class="muted small">Everything except your API key, as JSON</span></div><span class="chev">›</span></button>
       <label class="item"><div><b>Restore backup</b><span class="muted small">Replaces what's on this device</span></div><span class="chev">›</span><input type="file" accept=".json,application/json" data-file="backup" hidden></label>
       <button class="item danger" data-a="resetAll"><div><b>Erase everything</b></div><span class="chev">›</span></button>
@@ -402,7 +414,7 @@ async function modelSheet() {
 function keySheet() {
   openSheet(`<h2>Connect your coach</h2><p class="muted">Paste an OpenRouter API key. It's kept in this browser and sent only to openrouter.ai.</p>
   <label class="field"><span>API key</span><input type="password" autocomplete="off" data-bind="ai.key" value="${esc(S.ai.key)}" placeholder="sk-or-…"></label>
-  <p class="muted small">Create one at openrouter.ai/keys. You choose the model afterwards.</p><button class="btn primary big" data-a="keySave">Save</button>`);
+  ${nutritionKey() && nutritionKey() !== S.ai.key ? '<button class="btn wide" data-a="keyBorrow">Use the key from my Nutrition app</button>' : ''}<p class="muted small">Create one at openrouter.ai/keys. You choose the model afterwards.</p><button class="btn primary big" data-a="keySave">Save</button>`);
 }
 
 async function sendChat(text) {
@@ -519,6 +531,7 @@ const A = {
   send() { sendChat(ui.msg); },
   chatClear() { if (confirm('Clear the conversation?')) { S.chat = []; save(); render(); } },
   modelSheet, keySheet,
+  keyBorrow() { S.ai.key = nutritionKey(); save(); closeSheet(); render(); toast('Coach connected with your Nutrition key'); },
   keySave() { S.ai.key = S.ai.key.trim(); save(); closeSheet(); render(); toast(S.ai.key ? 'Coach connected' : 'No key saved'); },
   modelSort(el) { ui.modelSort = el.dataset.v; modelSheet(); },
   modelPick(el) { S.ai.model = el.dataset.id; save(); closeSheet(); render(); toast('Coach is now ' + S.ai.model.split('/').pop()); },
@@ -546,6 +559,7 @@ async function readFile(el) {
   const f = el.files[0]; if (!f) return; if (el.dataset.file === 'cardio') { el.value = ''; return readCardio(f); } const text = await f.text(); el.value = '';
   try {
     if (el.dataset.file === 'strong') { const n = importStrong(text); toast(n ? `Imported ${n} sessions from Strong` : 'Nothing new in that file'); }
+    else if (el.dataset.file === 'nutrition') { const n = importNutritionBackup(text); toast(`Linked ${n} days of nutrition`); }
     else if (el.dataset.file === 'withings') { const r = importWithings(text); toast(`Imported ${r.n} ${r.kind === 'weight' ? 'weigh-ins' : 'nights of sleep'}`); }
     else { const j = JSON.parse(text); if (!j.profile || !Array.isArray(j.workouts)) throw new Error('Not a Hyper backup.'); if (!confirm('Replace everything on this device with this backup?')) return; const key = S.ai.key; replaceState(j); S.ai.key = key; }
     save(); render();
@@ -573,9 +587,10 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.matches?.('.set input')) e.target.blur();
 });
 document.addEventListener('focusin', e => { if (e.target.matches?.('.set input')) { e.target.select(); showPlates(e.target); } });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); tick(); } else save(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); tick(); if (syncNutrition() && ui.tab === 'today' && !ui.view && !$('#sheet').classList.contains('on')) render(); } else save(); });
 window.addEventListener('pagehide', save);
 
+syncNutrition();
 initCharts();
 setInterval(tick, 500);
 render();

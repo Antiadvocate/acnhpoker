@@ -2,6 +2,7 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, guessMuscle, guessLoad } from './data.js';
 import { S, DAY, dayKey, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, targets, exerciseSeries, trainedExercises, latestWeight, capacity } from './store.js';
 import { makeExercise, estMinutes, needMap } from './engine.js';
+import { nutritionView } from './nutrition.js';
 
 const API = 'https://openrouter.ai/api/v1';
 const headers = () => ({ 'Content-Type': 'application/json', Authorization: `Bearer ${S.ai.key}`, 'X-Title': 'Hyper' });
@@ -97,6 +98,14 @@ export function buildContext(checkin) {
   if (sl.length) L.push(`SLEEP 7d avg: ${fmt(sl.reduce((a, x) => a + x.hours, 0) / sl.length)} h (${sl.length} nights)`);
   const cap = capacity();
   if (cap) L.push(`DEMONSTRATED CAPACITY (last ${cap.n} prescribed sessions): finished ${cap.done}/${cap.planned} prescribed sets (${Math.round(cap.completion * 100)}%)${cap.minPerSet ? `; real pace ${fmt(Math.round(cap.minPerSet * 10) / 10)} min per set including rest` : ''}.`);
+  const nv = nutritionView();
+  if (nv) {
+    const bw = +latestWeight() || 0, t = nv.target;
+    L.push(`NUTRITION (from the athlete's own food-tracking app${nv.source === 'file' ? `, backup imported ${new Date(nv.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ', live'}; days missing from this list were NOT tracked, which is missing data, not fasting):`);
+    if (t) L.push(`- Today's reference (${t.name}): ${t.kcal} kcal, ${t.p} g protein, ${t.c} g carbs, ${t.f} g fat.`);
+    L.push(`- Today so far: ${nv.today && nv.today.n ? `${nv.today.kcal} kcal, ${nv.today.p} g protein, ${nv.today.c} g carbs, ${nv.today.f} g fat from ${nv.today.n} entries${nv.today.unmeasured ? ` (${nv.today.unmeasured} logged without numbers)` : ''}` : 'nothing logged'}.`);
+    L.push(`- Last 7 days: tracked ${nv.logged}/7${nv.avgKcal ? `; on tracked days average ${nv.avgKcal} kcal and ${nv.avgP} g protein${bw && u === 'lb' ? ` (${(nv.avgP / bw).toFixed(2)} g per lb bodyweight)` : ''}` : ''}. ${nv.last7.map(d => `${d.date.slice(5)}: ${d.kcal} kcal/${d.p}P/${d.c}C/${d.f}F${d.unmeasured ? ` +${d.unmeasured} unmeasured` : ''}`).join('; ')}`);
+  }
   const lifts28 = lifts().filter(w => w.start > now - 28 * DAY).length;
   L.push(`ADHERENCE: ${lifts28} lifting sessions in the last 28 days; ${lifts().length} logged all-time.`);
   if (S.templates.length) L.push(`SAVED TEMPLATES: ${S.templates.map(t => `${t.name} [${t.exercises.map(e => `${e.sets}x ${exById(e.exId).name}`).join(', ')}]`).join(' | ')}`);
@@ -113,7 +122,7 @@ const SCHEMA = '{"title": string, "rationale": string (2 sentences max, why this
 
 export function systemPrompt(checkin) {
   return `You are the coach inside Hyper, a personal hypertrophy training app. One athlete, their data is below.
-Principles: muscle growth first. Roughly 10–20 hard sets per muscle per week, each muscle about twice a week, most sets 0–3 reps from failure, 5–30 reps with compounds mostly 6–12 and isolations 10–20, progressive overload via double progression, favour movements loaded in the stretched position, cut junk volume. Calibrate to demonstrated capacity, not to the plan: compare each Rx with what was actually done. Where they beat it or left reps in the tank, the prescription was too easy, so raise it; where they fell short or skipped sets, hold or trim; then ask for slightly more than they showed (one rep per set, or the smallest load jump). Size the session to the sets and pace they really complete. Keep their staple lifts stable from week to week so progress is measurable; rotate an exercise only for a reason. Read the athlete's post-session ratings, conditions and per-lift notes as context for the numbers: a bad session under bad conditions (poor sleep, fasted, rushed) is not a capacity drop, and reported pain on a lift means change the lift or the setup. Adjust volume to recovery signals (sleep, energy, soreness, stalled or falling numbers). Prescribe ONLY with the equipment listed. Treat body notes as hard constraints; you are not a clinician.
+Principles: muscle growth first. Roughly 10–20 hard sets per muscle per week, each muscle about twice a week, most sets 0–3 reps from failure, 5–30 reps with compounds mostly 6–12 and isolations 10–20, progressive overload via double progression, favour movements loaded in the stretched position, cut junk volume. Calibrate to demonstrated capacity, not to the plan: compare each Rx with what was actually done. Where they beat it or left reps in the tank, the prescription was too easy, so raise it; where they fell short or skipped sets, hold or trim; then ask for slightly more than they showed (one rep per set, or the smallest load jump). Size the session to the sets and pace they really complete. Keep their staple lifts stable from week to week so progress is measurable; rotate an exercise only for a reason. Read the athlete's post-session ratings, conditions and per-lift notes as context for the numbers: a bad session under bad conditions (poor sleep, fasted, rushed) is not a capacity drop, and reported pain on a lift means change the lift or the setup. Nutrition: for growth they need roughly 0.7–1 g protein per lb bodyweight and enough energy to gain or at least hold weight; tie what the food log shows to what the training log shows (stalls, bad sessions, bodyweight trend). Their food app deliberately describes instead of grading, so describe: no scolding about untracked days or off-reference days, just what the numbers suggest and one concrete thing to try. Adjust volume to recovery signals (sleep, energy, soreness, stalled or falling numbers). Prescribe ONLY with the equipment listed. Treat body notes as hard constraints; you are not a clinician.
 ${TONE[S.ai.tone] || TONE.blunt}
 Be specific: exercises, sets, reps, loads, numbers from their log. Keep answers short unless asked for depth. Plain text with light markdown.
 When you prescribe a session or the athlete asks you to build/save a workout or template, include exactly one fenced code block tagged workout containing JSON of this shape (the app turns it into a startable workout):

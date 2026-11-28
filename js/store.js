@@ -31,6 +31,7 @@ function defaults() {
     body: [],             // {date, weight}
     sleepLog: [],         // {date, hours}
     chat: [],
+    nutrition: null,      // summary pulled from the Nutrition app
   };
 }
 
