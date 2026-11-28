@@ -45,6 +45,6 @@ export function nutritionView() {
   const n = S.nutrition; if (!n) return null;
   const today = dayKey(), wd = new Date().getDay();
   const last7 = []; for (let i = 0; i < 7; i++) { const k = dayKey(Date.now() - i * DAY); if (n.days[k] && n.days[k].n) last7.push({ date: k, ...n.days[k] }); }
-  const measured = last7.filter(d => d.kcal > 0 && d.date !== today), // today is still in progress avg = k => measured.length ? r0(measured.reduce((a, d) => a + d[k], 0) / measured.length) : null;
+  const measured = last7.filter(d => d.kcal > 0 && d.date !== today) /* today is still in progress */, avg = k => measured.length ? r0(measured.reduce((a, d) => a + d[k], 0) / measured.length) : null;
   return { source: n.source, at: n.at, today: n.days[today] || null, target: n.targets[wd] || null, last7, logged: last7.length, avgKcal: avg('kcal'), avgP: avg('p') };
 }
