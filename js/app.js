@@ -1,7 +1,7 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
 import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep } from './store.js';
 import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups, progression } from './engine.js';
-import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI } from './ai.js';
+import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
 
@@ -33,6 +33,33 @@ function checkin() {
     S.today = { date: k, energy: 3, sleep: sl ? sl.hours : 7, time: +S.profile.sessionMin || 60, focus: 'auto', sore: [] };
   }
   return S.today;
+}
+
+const cardioTxt = c => [`${fmt(c.min)} min`, c.dist && `${c.dist} mi`, c.incline && `incline ${c.incline}%`, c.speed && `${c.speed} mph`, c.hr && `avg HR ${c.hr}`, c.cal && `${c.cal} kcal`].filter(Boolean).join(' · ');
+function cardioSheet() {
+  const c = ui.cardio, f = (k, label, mode = 'decimal') => `<label><span>${label}</span><input inputmode="${mode}" data-bind="ui.cardio.${k}" value="${esc(c[k])}"></label>`;
+  openSheet(`<h2>Log cardio</h2>
+  <label class="btn wide ${ui.reading ? 'busy' : ''}">${ui.reading ? '<span class="spin"></span> Reading the screenshot…' : 'Read it from a screenshot'}<input type="file" accept="image/*" data-file="cardio" hidden ${ui.reading ? 'disabled' : ''}></label>
+  <p class="muted small">${c.from ? esc(c.from) : 'Screenshot the workout summary in Apple Fitness and pick it here. The image goes to your OpenRouter model, the numbers land below for you to check.'}</p>
+  <div class="field"><span>Type</span>${chips('ui.cardio.kind', [['walk', 'Incline walk'], ['run', 'Run'], ['other', 'Other']], c.kind)}</div>
+  <div class="three">${f('min', 'Minutes')}${f('dist', 'Miles')}${f('incline', 'Incline %')}</div>
+  <div class="three">${f('speed', 'Speed mph')}${f('hr', 'Avg HR', 'numeric')}${f('cal', 'Active kcal', 'numeric')}</div>
+  <label class="field"><span>Date</span><input type="date" data-bind="ui.cardio.date" value="${esc(c.date)}" max="${dayKey()}"></label>
+  <button class="btn primary big" data-a="walkSave">Log it</button>`);
+}
+async function readCardio(file) {
+  if (!S.ai.key) return keySheet();
+  ui.reading = true; cardioSheet();
+  try {
+    const bmp = await createImageBitmap(file), k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    const j = await readCardioImage(cv.toDataURL('image/jpeg', 0.85)), c = ui.cardio, r1 = x => Math.round(x * 10) / 10;
+    Object.assign(c, { kind: ['run', 'walk', 'other'].includes(j.kind) ? j.kind : 'other', min: r1(+j.minutes), dist: +j.distance_mi > 0 ? Math.round(j.distance_mi * 100) / 100 : '', hr: +j.avg_hr > 0 ? Math.round(j.avg_hr) : '', cal: +j.active_cal > 0 ? Math.round(j.active_cal) : (+j.total_cal > 0 ? Math.round(j.total_cal) : ''), date: /^\d{4}-\d\d-\d\d$/.test(j.date || '') && j.date <= dayKey() ? j.date : c.date });
+    c.speed = c.dist ? r1(c.dist / c.min * 60) : ''; if (c.kind !== 'walk') c.incline = '';
+    c.from = `Read by ${j.model.split('/').pop()}${j.swapped ? ' (your coach model can\'t see images)' : ''}${j.avg_pace ? ` · pace ${j.avg_pace}` : ''}. Check the numbers, then log.`;
+  } catch (e) { toast(e.message, 5000); }
+  ui.reading = false; if ($('#sheet').classList.contains('on')) cardioSheet();
 }
 
 // ---------- barbell loading picture ----------
@@ -108,7 +135,7 @@ function vToday() {
   </section>
   <section class="card rec"><div class="eyebrow">Today's call</div><h2>${esc(rec.head)}</h2><p class="muted">${esc(rec.detail)}</p>
     <div class="row"><button class="btn primary" data-a="buildAI" ${ui.building ? 'disabled' : ''}>${ui.building ? '<span class="spin"></span> Coach is thinking…' : 'Build with coach'}</button><button class="btn" data-a="buildQuick">Quick build</button></div>
-    ${rec.kind !== 'lift' ? `<button class="btn ghost wide" data-a="walkSheet">Log an incline walk instead</button>` : ''}
+    ${rec.kind !== 'lift' ? `<button class="btn ghost wide" data-a="walkSheet">Log cardio instead</button>` : ''}
   </section>
   ${d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${estMinutes(d.exercises)} min · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${planRows(d.exercises)}
     <button class="btn primary big" data-a="startDraft">Start workout</button><div class="row"><button class="btn ghost" data-a="draftTpl">Save as template</button><button class="btn ghost" data-a="draftDrop">Discard</button></div></section>` : ''}
@@ -116,7 +143,7 @@ function vToday() {
     ${S.templates.length ? `<div class="list">${S.templates.map(t => `<button class="item" data-a="tplOpen" data-id="${t.id}"><div><b>${esc(t.name)}</b><span class="muted small">${t.exercises.map(e => esc(exById(e.exId).name)).join(', ')}</span></div><span class="chev">›</span></button>`).join('')}</div>` : '<p class="muted small">No templates. Build one, or ask the coach to.</p>'}
     <button class="btn ghost wide" data-a="ask" data-q="Look at my saved templates and my log. Tell me what's wrong with the current split, then design a better week for hypertrophy with my equipment and give me the first session.">Have the coach rebuild my split</button>
   </section>
-  ${rec.kind === 'lift' ? `<button class="btn ghost wide" data-a="walkSheet">Log an incline walk</button>` : ''}
+  ${rec.kind === 'lift' ? `<button class="btn ghost wide" data-a="walkSheet">Log cardio (walk or run)</button>` : ''}
   <button class="btn ghost wide" data-a="emptyStart">Start an empty workout</button>`;
 }
 
@@ -155,7 +182,7 @@ function vHistory() {
   return `<header class="top"><h1>History</h1><span class="muted small">${ws.length} sessions</span></header>` + ws.slice(0, 150).map(w => {
     const m = new Date(w.start).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }), st = workoutStats(w);
     const head = m !== month ? `<div class="month">${month = m}</div>` : '';
-    return head + `<button class="card item hist" data-a="histOpen" data-id="${w.id}"><div><b>${esc(w.title)}</b><span class="muted small">${dateLabel(w.start)} · ${w.cardio ? `${w.cardio.min} min${w.cardio.incline ? ` @ ${w.cardio.incline}%` : ''}` : `${st.minutes} min · ${st.sets} sets · ${Math.round(st.volume).toLocaleString()} ${U()}`}</span>${w.cardio ? '' : `<span class="muted small clip">${w.exercises.map(e => esc(e.name)).join(', ')}</span>`}</div><span class="chev">›</span></button>`;
+    return head + `<button class="card item hist" data-a="histOpen" data-id="${w.id}"><div><b>${esc(w.title)}</b><span class="muted small">${dateLabel(w.start)} · ${w.cardio ? cardioTxt(w.cardio) : `${st.minutes} min · ${st.sets} sets · ${Math.round(st.volume).toLocaleString()} ${U()}`}</span>${w.cardio ? '' : `<span class="muted small clip">${w.exercises.map(e => esc(e.name)).join(', ')}</span>`}</div><span class="chev">›</span></button>`;
   }).join('');
 }
 
@@ -316,7 +343,7 @@ function historySheet(id) {
   const w = S.workouts.find(x => x.id === id); if (!w) return;
   const st = workoutStats(w);
   openSheet(`<div class="eyebrow">${dateLabel(w.start)} · ${new Date(w.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div><h2>${esc(w.title)}</h2>
-  ${w.cardio ? `<p>${w.cardio.min} min${w.cardio.incline ? ` · incline ${w.cardio.incline}%` : ''}${w.cardio.speed ? ` · ${w.cardio.speed} mph` : ''}</p>` : `<p class="muted small">${st.minutes} min · ${st.sets} sets · ${Math.round(st.volume).toLocaleString()} ${U()}${w.checkin?.energy ? ` · energy ${w.checkin.energy}/5` : ''}</p>
+  ${w.cardio ? `<p>${cardioTxt(w.cardio)}</p>` : `<p class="muted small">${st.minutes} min · ${st.sets} sets · ${Math.round(st.volume).toLocaleString()} ${U()}${w.checkin?.energy ? ` · energy ${w.checkin.energy}/5` : ''}</p>
   ${w.exercises.map(e => `<div class="hx"><b>${esc(e.name)}</b>${e.comment ? `<span class="note">${esc(e.comment)}</span>` : ''}${e.plan ? `<span class="muted small">Asked for ${e.plan.n} × ${e.plan.w ? fmt(e.plan.w) + ' × ' : ''}${e.plan.lo}–${e.plan.hi} · ${verdict(e)}</span>` : ''}${e.sets.map((s, i) => `<div class="hs"><span class="muted">${i + 1}</span><span>${fmt(s.w) || 'BW'} × ${s.r}${s.rir != null ? ` <small class="muted">RIR ${s.rir}</small>` : ''}</span><span class="muted small">${+s.w ? 'e1RM ' + Math.round(e1rm(s.w, s.r)) : ''}</span></div>`).join('')}</div>`).join('')}
   ${postForm(w)}
   <div class="row"><button class="btn" data-a="histRepeat" data-id="${w.id}">Do it again</button><button class="btn" data-a="histTpl" data-id="${w.id}">Save as template</button></div>`}
@@ -472,10 +499,13 @@ const A = {
     addWorkout(fin); S.active = null; ui.view = null; ui.tab = 'today'; wake?.release?.(); save(); render(); summarySheet(fin, prs);
   },
   // walks
-  walkSheet() {
-    openSheet(`<h2>Incline walk</h2><div class="three"><label><span>Minutes</span><input id="wkMin" inputmode="numeric" value="30"></label><label><span>Incline %</span><input id="wkInc" inputmode="decimal" value="10"></label><label><span>Speed mph</span><input id="wkSpd" inputmode="decimal" value="3"></label></div><button class="btn primary big" data-a="walkSave">Log walk</button>`);
+  walkSheet() { ui.cardio = { kind: 'walk', min: 30, dist: '', incline: 10, speed: 3, hr: '', cal: '', date: dayKey(), from: '' }; cardioSheet(); },
+  walkSave() {
+    const c = ui.cardio, min = +c.min; if (!(min > 0)) return toast('How many minutes?');
+    const end = c.date && c.date !== dayKey() ? new Date(c.date + 'T12:00').getTime() : Date.now();
+    addWorkout({ id: uid(), title: c.kind === 'run' ? 'Run' : c.kind === 'walk' ? 'Incline walk' : 'Cardio', source: 'cardio', start: end - min * 6e4, end, exercises: [], cardio: { kind: c.kind, min, dist: +c.dist || 0, incline: +c.incline || 0, speed: +c.speed || 0, hr: +c.hr || 0, cal: +c.cal || 0 } });
+    save(); closeSheet(); render(); toast(`${c.kind === 'run' ? 'Run' : 'Cardio'} logged`);
   },
-  walkSave() { const min = +$('#wkMin').value; if (!(min > 0)) return toast('How many minutes?'); addWorkout({ id: uid(), title: 'Incline walk', source: 'walk', start: Date.now() - min * 6e4, end: Date.now(), exercises: [], cardio: { min, incline: +$('#wkInc').value || 0, speed: +$('#wkSpd').value || 0 } }); save(); closeSheet(); render(); toast('Walk logged'); },
   // history
   histOpen(el) { historySheet(el.dataset.id); },
   histDel(el) { if (!confirm('Delete this session?')) return; S.workouts = S.workouts.filter(w => w.id !== el.dataset.id); save(); closeSheet(); render(); },
@@ -513,7 +543,7 @@ function showPlates(el) {
 }
 
 async function readFile(el) {
-  const f = el.files[0]; if (!f) return; const text = await f.text(); el.value = '';
+  const f = el.files[0]; if (!f) return; if (el.dataset.file === 'cardio') { el.value = ''; return readCardio(f); } const text = await f.text(); el.value = '';
   try {
     if (el.dataset.file === 'strong') { const n = importStrong(text); toast(n ? `Imported ${n} sessions from Strong` : 'Nothing new in that file'); }
     else if (el.dataset.file === 'withings') { const r = importWithings(text); toast(`Imported ${r.n} ${r.kind === 'weight' ? 'weigh-ins' : 'nights of sleep'}`); }

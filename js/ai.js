@@ -14,13 +14,13 @@ export async function listModels() {
   const data = (await r.json()).data || [];
   modelCache = data
     .filter(m => (m.architecture?.output_modalities || ['text']).includes('text') && !/:batch$/.test(m.id))
-    .map(m => ({ id: m.id, name: m.name || m.id, ctx: m.context_length || 0, created: m.created || 0, pin: +m.pricing?.prompt * 1e6 || 0, pout: +m.pricing?.completion * 1e6 || 0 }));
+    .map(m => ({ id: m.id, name: m.name || m.id, ctx: m.context_length || 0, created: m.created || 0, pin: +m.pricing?.prompt * 1e6 || 0, pout: +m.pricing?.completion * 1e6 || 0, img: (m.architecture?.input_modalities || []).includes('image') }));
   return modelCache;
 }
 
-export async function chat(messages, { onToken, json = false, signal } = {}) {
+export async function chat(messages, { onToken, json = false, signal, model } = {}) {
   if (!S.ai.key) throw new Error('Add your OpenRouter API key in You → Coach.');
-  const body = { model: S.ai.model, messages, stream: !!onToken };
+  const body = { model: model || S.ai.model, messages, stream: !!onToken };
   if (json) body.response_format = { type: 'json_object' };
   let r = await fetch(`${API}/chat/completions`, { method: 'POST', headers: headers(), body: JSON.stringify(body), signal });
   if (!r.ok && json && r.status === 400) { // model without JSON mode: retry plain
@@ -81,7 +81,7 @@ export function buildContext(checkin) {
     L.push(`RECENT SESSIONS (oldest first; Rx = what the app prescribed, then what was actually done as weight x reps @RIR, ${u}):`);
     for (const w of ws) {
       const st = workoutStats(w), day = new Date(w.start).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-      if (w.cardio) { L.push(`- ${day}: ${w.title} — ${w.cardio.min} min${w.cardio.incline ? `, incline ${w.cardio.incline}%` : ''}${w.cardio.speed ? `, ${w.cardio.speed} mph` : ''}`); continue; }
+      if (w.cardio) { const c = w.cardio; L.push(`- ${day}: ${w.title} (cardio) — ${fmt(c.min)} min${c.dist ? `, ${c.dist} mi` : ''}${c.incline ? `, incline ${c.incline}%` : ''}${c.speed ? `, ${c.speed} mph` : ''}${c.hr ? `, avg HR ${c.hr}` : ''}${c.cal ? `, ${c.cal} active kcal` : ''}`); continue; }
       L.push(`- ${day}: ${w.title} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${e.name}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''} ${setsTxt(e)}${e.comment ? ` {athlete note: ${e.comment}}` : ''}`).join('; ')}${w.post && (w.post.effort || w.post.tags?.length || w.post.notes) ? ` || POST-SESSION: ${[w.post.effort && `felt ${({ easy: 'too easy', right: 'about right', hard: 'hard', crushed: 'crushed' })[w.post.effort]}`, w.post.tags?.length && `conditions: ${w.post.tags.join(', ')}`, w.post.notes && `notes: "${w.post.notes.slice(0, 600)}"`].filter(Boolean).join('; ')}` : ''}`);
     }
   } else L.push('RECENT SESSIONS: none logged yet.');
@@ -172,4 +172,23 @@ export async function generateAI(checkin) {
   const j = extractJSON(text);
   if (!j) throw new Error('The model did not return a workout. Try again or pick another model.');
   return planToWorkout(j);
+}
+
+// Read a cardio session off a screenshot (Apple Fitness / Health summary) with a vision model.
+export async function readCardioImage(dataUrl) {
+  let model = S.ai.model, swapped = false;
+  try {
+    const ms = await listModels(), cur = ms.find(m => m.id === model);
+    if (cur && !cur.img) {
+      const alt = ['anthropic/claude-haiku-5.5', 'google/gemini-3.5-flash', 'openai/gpt-5.6-luna'].map(id => ms.find(m => m.id === id && m.img)).find(Boolean) || ms.filter(m => m.img).sort((a, b) => a.pin - b.pin)[0];
+      if (alt) { model = alt.id; swapped = true; }
+    }
+  } catch { /* can't check; try the chosen model */ }
+  const text = await chat([{ role: 'user', content: [
+    { type: 'text', text: `This is a screenshot of one cardio workout summary (likely Apple Fitness or Apple Health). Today is ${dayKey()}. Read the numbers exactly as shown; use null for anything not visible, never guess. Reply with ONLY this JSON: {"found": boolean (false if this is not a workout summary), "kind": "run"|"walk"|"other", "date": "YYYY-MM-DD"|null, "minutes": number|null (workout time as decimal minutes, e.g. 0:31:30 = 31.5), "distance_mi": number|null (convert km to miles), "avg_hr": integer|null, "active_cal": integer|null, "total_cal": integer|null, "avg_pace": string|null, "elevation_ft": number|null}` },
+    { type: 'image_url', image_url: { url: dataUrl } },
+  ] }], { json: true, model });
+  const j = extractJSON(text);
+  if (!j || j.found === false || !(+j.minutes > 0)) throw new Error("Couldn't read a workout from that image. Enter it by hand below.");
+  return { ...j, model, swapped };
 }
