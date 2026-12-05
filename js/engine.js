@@ -156,7 +156,7 @@ export function generateLocal(checkin) {
   let left = Math.max(5, Math.min(28, Math.round((time - 5) / perSet * eF * sF * cF * fF) + (capOK && cap0.completion >= 0.98 && energy >= 3 && felt !== 'crushed' && felt !== 'hard' ? 1 : 0) + (felt === 'easy' ? 1 : 0)));
   const budget = left;
   const cap = focus === 'full' ? 5 : ['upper', 'lower'].includes(focus) ? 7 : 9;
-  const pool = allExercises().filter(isAvailable);
+  const pool = allExercises().filter(e => isAvailable(e) && !S.exInfo[e.id]?.avoid);
   const used = {}; // staples: lifts you actually do keep getting picked, so progress is measurable
   for (const w of lifts().filter(w => w.start > Date.now() - 120 * DAY)) for (const e of w.exercises) if (doneSets(e).length) used[e.exId] = (used[e.exId] || 0) + 1;
   const alloc = {}, usedPat = new Set(), usedId = new Set(), dead = new Set(), plan = [];

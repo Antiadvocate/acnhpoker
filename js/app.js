@@ -1,7 +1,7 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
 import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad } from './store.js';
 import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups, progression, liveAdjust, offTarget } from './engine.js';
-import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach } from './ai.js';
+import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
 import { syncNutrition, importNutritionBackup, nutritionKey, nutritionView, NUTRITION_URL } from './nutrition.js';
@@ -206,7 +206,7 @@ function vWorkout() {
   ${w.exercises.map((e, ei) => {
     const ex = exById(e.exId), lp = lastPerf(e.exId);
     return `<section class="card ex"><div class="head"><div><h3>${esc(e.name)}</h3><span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}</span></div><button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Exercise options">⋯</button></div>
-    ${e.note ? `<p class="note">${esc(e.note)}</p>` : ''}${e.hint ? `<p class="hint">${esc(e.hint)}</p>` : ''}${ex.load === 'bb' ? plateBox(e, ei) : ''}
+    ${e.note ? `<p class="note">${esc(e.note)}</p>` : ''}${(S.exInfo[e.exId]?.note || '').trim() ? `<p class="note">Your note: ${esc(S.exInfo[e.exId].note)}</p>` : ''}${e.hint ? `<p class="hint">${esc(e.hint)}</p>` : ''}${ex.load === 'bb' ? plateBox(e, ei) : ''}
     <div class="sets"><div class="set hd"><span>Set</span><span>Last</span><span>${ex.load === 'bw' ? '+' + U() : U()}</span><span>Reps</span><span>RIR</span><span></span></div>
     ${e.sets.map((s, si) => {
       const pv = lp?.sets[si];
@@ -278,6 +278,13 @@ function vCoach() {
   <div class="composer"><textarea id="msg" rows="1" data-bind="ui.msg" placeholder="Ask your coach…">${esc(ui.msg)}</textarea><button class="btn primary" data-a="send" ${ui.busy ? 'disabled' : ''}>Send</button></div>`;
 }
 
+const SPEND = { chat: 'chat', build: 'session builds', call: 'daily calls', live: 'set-by-set', book: 'playbook', vision: 'screenshots' };
+function spendTxt() {
+  const e = Object.entries(S.ai.spend || {}).filter(([, v]) => v.n), usd = v => v < 0.01 ? `${(v * 100).toFixed(2)}¢` : `$${v.toFixed(2)}`;
+  if (!e.length) return '';
+  return `<span class="muted small">Spent through this app: ${usd(e.reduce((a, [, v]) => a + v.usd, 0))}. ${e.map(([k, v]) => `${SPEND[k] || k} ${usd(v.usd)} over ${v.n} (${usd(v.usd / v.n)} each)`).join(' · ')}. <button class="link" data-a="spendReset">Reset</button></span>`;
+}
+
 function vYou() {
   const p = S.profile;
   return `<header class="top"><h1>You</h1></header>
@@ -296,8 +303,14 @@ function vYou() {
     <div class="field"><span>Tone</span>${chips('ai.tone', [['blunt', 'Blunt'], ['balanced', 'Balanced'], ['gentle', 'Gentle']], S.ai.tone)}</div>
     <label class="field"><span>Standing instructions for the coach</span><textarea data-bind="ai.instructions" rows="4" placeholder="Anything it should always do or never do: no back squats, always start with legs, I train fasted in the morning, keep sessions under 12 sets, superset arms…">${esc(S.ai.instructions)}</textarea></label>
     <div class="field"><span>Set-by-set coaching</span>${chips('ai.live', LIVE, S.ai.live)}<span class="muted small">After a set, the coach reads what you did against the target and re-aims the remaining sets. Automatic only speaks up when a set lands off target. You can flip this mid-workout too.</span></div>
+    <div class="field"><span>Playbook for your body</span><textarea data-bind="ai.playbook" rows="${S.ai.playbook ? 10 : 3}" placeholder="The standing rules for coaching you: what to avoid and what replaces it, left/right handling, staples, how much volume you recover from. Write it yourself, or have your best model write it from your log, then edit it.">${esc(S.ai.playbook)}</textarea>
+      <button class="btn wide" data-a="bookWrite" ${ui.booking ? 'disabled' : ''}>${ui.booking ? '<span class="spin"></span> Reading your whole log…' : S.ai.playbook.trim() ? 'Revise it from my log' : 'Write it from my log'}</button>
+      <span class="muted small">This rides along in every coach call, so a cheaper day-to-day model follows rules a stronger one worked out.${S.ai.playbookAt ? ` Last written ${new Date(S.ai.playbookAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}. Worth revising every few weeks.` : ''}</span></div>
+    <div class="field"><span>Model that writes the playbook</span><button class="item boxed" data-a="modelSheet" data-for="bookModel"><div><b>${esc(S.ai.bookModel || 'Same as the coach')}</b><span class="muted small">Runs rarely, so this is where the expensive model earns its price</span></div><span class="chev">›</span></button></div>
     <div class="field"><span>Model for set-by-set</span><button class="item boxed" data-a="modelSheet" data-for="liveModel"><div><b>${esc(S.ai.liveModel || 'Same as the coach')}</b><span class="muted small">It runs often, so a fast, cheap model here saves tokens</span></div><span class="chev">›</span></button></div>
+    ${spendTxt()}
   </section>
+  ${(() => { const out = Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid); return out.length ? `<section class="card"><h2>Lifts you've ruled out</h2><p class="muted small">Neither the builder nor the coach will program these.</p><div class="list">${out.map(id => `<div class="item"><div><b>${esc(exById(id).name)}</b>${S.exInfo[id].note ? `<span class="muted small">${esc(S.exInfo[id].note)}</span>` : ''}</div><button class="link" data-a="exAllow" data-id="${esc(id)}">Allow</button></div>`).join('')}</div></section>` : ''; })()}
   <section class="card"><h2>Equipment</h2>${equipList()}
     ${(() => { const set = EQUIPMENT.filter(e => S.equipment[e.id] && (+S.equipInfo[e.id]?.max > 0 || (S.equipInfo[e.id]?.note || '').trim())); return `<button class="btn wide" data-a="equipSheet">Limits and quirks${set.length ? ` · ${set.length} set` : ''}</button>${set.map(e => `<span class="muted small">${esc(e.name)}: ${esc([+S.equipInfo[e.id].max > 0 && `max ${fmt(S.equipInfo[e.id].max)} ${U()}`, (S.equipInfo[e.id].note || '').trim()].filter(Boolean).join(' · '))}</span>`).join('')}`; })()}
     <div class="three"><label><span>Olympic bar</span><input inputmode="decimal" data-bind="gear.barWeight" data-num="1" value="${esc(S.gear.barWeight)}"></label><label><span>EZ bar</span><input inputmode="decimal" data-bind="gear.ezWeight" data-num="1" value="${esc(S.gear.ezWeight)}"></label><label><span>Dumbbell jump</span><input inputmode="decimal" data-bind="gear.dbStep" data-num="1" value="${esc(S.gear.dbStep)}"></label></div>
@@ -433,15 +446,18 @@ function pickSheet() {
 
 function exMenuSheet(ei) {
   const e = S.active.exercises[ei], ex = exById(e.exId);
+  S.exInfo[e.exId] = S.exInfo[e.exId] || { note: '', avoid: false };
   const work = +(e.sets.find(s => +s.w > 0)?.w) || 0, bb = ex.load === 'bb';
   const barW = barOf(e).w, wu = work ? warmups(work, bb) : [];
   const ser = exerciseSeries(e.exId);
   openSheet(`<div class="eyebrow">${MUSCLE_NAME[ex.primary]}${ex.secondary.length ? ' · ' + ex.secondary.map(m => MUSCLE_NAME[m]).join(', ') : ''}</div><h2>${esc(e.name)}</h2>
     ${wu.length ? `<div class="trow"><b>Warm-up ramp</b>${wu.map(s => `<span class="muted">${fmt(s.w)} × ${s.r}${bb ? ` — ${esc(plateCalc(s.w, barW).text)}` : ''}</span>`).join('')}</div>` : ''}
   <div class="field"><span>Rest between sets</span>${chips(`active.exercises.${ei}.restSec`, [[45, '0:45'], [60, '1:00'], [90, '1:30'], [120, '2:00'], [150, '2:30'], [180, '3:00']], e.restSec)}</div>
+  <label class="field"><span>Standing note for this lift</span><textarea rows="2" data-bind="exInfo.${e.exId}.note" placeholder="Stays with the lift every session and the coach reads it: seat on 4, left side first, stop at parallel, bothers my elbow past 20 reps…">${esc(S.exInfo[e.exId].note)}</textarea></label>
   ${ser.length > 1 ? `<div class="field"><span>Estimated 1RM, ${U()}</span>${lineChart(ser, { unit: U(), label: 'Estimated 1RM' })}</div>` : ''}
   <div class="row"><button class="btn" data-a="pickOpen" data-mode="swap" data-ei="${ei}">Swap</button><button class="btn" data-a="exMove" data-ei="${ei}" data-d="-1">Move up</button><button class="btn" data-a="exMove" data-ei="${ei}" data-d="1">Move down</button></div>
-  <button class="btn ghost wide danger" data-a="exRemove" data-ei="${ei}">Remove from workout</button>`);
+  <button class="btn ghost wide danger" data-a="exRemove" data-ei="${ei}">Remove from workout</button>
+  <button class="btn ghost wide danger" data-a="exAvoid" data-ei="${ei}">Remove and never program it again</button>`);
 }
 
 function equipSheet() {
@@ -461,9 +477,9 @@ async function modelSheet(el) {
   const sorts = { name: (a, b) => a.name.localeCompare(b.name), cheap: (a, b) => (a.pin + a.pout) - (b.pin + b.pout), pricey: (a, b) => (b.pin + b.pout) - (a.pin + a.pout), new: (a, b) => b.created - a.created };
   const ms = [...ui.models].sort(sorts[ui.modelSort]);
   const price = m => m.pin + m.pout === 0 ? 'free' : `$${fmt(m.pin)} in · $${fmt(m.pout)} out /M`;
-  openSheet(`<h2>${key === 'liveModel' ? 'Model for set-by-set' : 'Pick a model'}</h2><input data-filter=".pk" placeholder="Search ${ms.length} models" autocomplete="off">
+  openSheet(`<h2>${({ liveModel: 'Model for set-by-set', bookModel: 'Model that writes the playbook' })[key] || 'Pick a model'}</h2><input data-filter=".pk" placeholder="Search ${ms.length} models" autocomplete="off">
   <div class="chips">${[['name', 'A–Z'], ['new', 'Newest'], ['cheap', 'Cheapest'], ['pricey', 'Priciest']].map(([v, l]) => `<button class="chip sm ${ui.modelSort === v ? 'on' : ''}" data-a="modelSort" data-v="${v}">${l}</button>`).join('')}</div>
-  <div class="list scroll tall">${key === 'liveModel' ? `<button class="item ${S.ai.liveModel ? '' : 'sel'}" data-a="modelPick" data-id=""><div><b>Same as the coach</b><span class="muted small">${esc(S.ai.model)}</span></div>${S.ai.liveModel ? '' : '<span class="tag on">Current</span>'}</button>` : ''}${ms.map(m => `<button class="item pk ${m.id === S.ai[key] ? 'sel' : ''}" data-a="modelPick" data-id="${esc(m.id)}" data-s="${esc((m.name + ' ' + m.id).toLowerCase())}"><div><b>${esc(m.name)}</b><span class="muted small">${esc(m.id)}</span><span class="muted small">${price(m)} · ${Math.round(m.ctx / 1000)}k context</span></div>${m.id === S.ai[key] ? '<span class="tag on">Current</span>' : ''}</button>`).join('')}</div>`);
+  <div class="list scroll tall">${key !== 'model' ? `<button class="item ${S.ai[key] ? '' : 'sel'}" data-a="modelPick" data-id=""><div><b>Same as the coach</b><span class="muted small">${esc(S.ai.model)}</span></div>${S.ai[key] ? '' : '<span class="tag on">Current</span>'}</button>` : ''}${ms.map(m => `<button class="item pk ${m.id === S.ai[key] ? 'sel' : ''}" data-a="modelPick" data-id="${esc(m.id)}" data-s="${esc((m.name + ' ' + m.id).toLowerCase())}"><div><b>${esc(m.name)}</b><span class="muted small">${esc(m.id)}</span><span class="muted small">${price(m)} · ${Math.round(m.ctx / 1000)}k context</span></div>${m.id === S.ai[key] ? '<span class="tag on">Current</span>' : ''}</button>`).join('')}</div>`);
 }
 
 function keySheet() {
@@ -493,7 +509,7 @@ const A = {
   step(el) { const p = el.dataset.path, lim = p.endsWith('sleep') ? [0, 14] : [15, 180]; setPath(p, Math.max(lim[0], Math.min(lim[1], (+getPath(p) || 0) + +el.dataset.d))); if (p.endsWith('sleep')) setSleep(dayKey(), S.today.sleep); save(); render(); },
   sore(el) { const c = checkin(), m = el.dataset.m; c.sore = c.sore.includes(m) ? c.sore.filter(x => x !== m) : [...c.sore, m]; save(); render(); },
   onboardDone() { if (+S.profile.bodyweight > 0) setBodyWeight(dayKey(), +S.profile.bodyweight); S.profile.onboarded = true; save(); render(); },
-  closeSheet,
+  closeSheet() { const v = ui.view === 'workout'; closeSheet(); if (v) render(); },
   resume() { ui.view = 'workout'; render(); keepAwake(); },
   minimize() { ui.view = null; render(); },
   buildQuick() { S.draft = generateLocal(checkin()); save(); render(); $('#draft')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
@@ -514,6 +530,16 @@ const A = {
   callCardio() { const k = checkin().call.cardio; ui.cardio = { kind: k.kind, min: k.min, dist: '', incline: k.incline, speed: k.speed, hr: '', cal: '', date: dayKey(), from: `Coach's call: ${callRx(k)}${k.note ? '. ' + k.note : ''}. Change the numbers to what you actually did, then log.` }; cardioSheet(); },
   callDrop() { delete checkin().call; save(); render(); },
   equipSheet,
+  async bookWrite() {
+    if (!S.ai.key) return keySheet();
+    if (S.ai.playbook.trim() && !confirm('Replace the current playbook with a revised one? Your own edits are given to the model to keep.')) return;
+    ui.booking = true; render();
+    try { S.ai.playbook = await writePlaybook(); S.ai.playbookAt = Date.now(); toast('Playbook written. Read it and fix anything wrong.', 4000); } catch (e) { toast(e.message, 5000); }
+    ui.booking = false; save(); if (ui.tab === 'you' && !ui.view) render();
+  },
+  spendReset() { S.ai.spend = {}; save(); render(); },
+  exAvoid(el) { const ei = +el.dataset.ei, id = S.active.exercises[ei].exId; S.exInfo[id] = { ...S.exInfo[id], avoid: true }; S.active.exercises.splice(ei, 1); save(); closeSheet(); render(); toast('Ruled out. Undo it under You.'); },
+  exAllow(el) { if (S.exInfo[el.dataset.id]) S.exInfo[el.dataset.id].avoid = false; save(); render(); },
   equipDone() { for (const [id, i] of Object.entries(S.equipInfo)) if (!(+i.max > 0) && !(i.note || '').trim()) delete S.equipInfo[id]; save(); closeSheet(); render(); },
   liveAsk(el) { const e = S.active.exercises[el.dataset.ei], si = e.sets.map(s => s.done).lastIndexOf(true); if (si >= 0 && !e.live?.loading) askLive(e, si); },
   liveDismiss(el) { const e = S.active.exercises[el.dataset.ei]; delete e.live; save(); paintLive(e); },
@@ -610,7 +636,7 @@ const A = {
   keyBorrow() { S.ai.key = nutritionKey(); save(); closeSheet(); render(); toast('Coach connected with your Nutrition key'); },
   keySave() { S.ai.key = S.ai.key.trim(); save(); closeSheet(); render(); toast(S.ai.key ? 'Coach connected' : 'No key saved'); },
   modelSort(el) { ui.modelSort = el.dataset.v; modelSheet(); },
-  modelPick(el) { const k = ui.modelFor || 'model'; S.ai[k] = el.dataset.id; save(); closeSheet(); render(); toast((k === 'liveModel' ? 'Set-by-set runs on ' : 'Coach is now ') + (el.dataset.id.split('/').pop() || 'the coach model')); },
+  modelPick(el) { const k = ui.modelFor || 'model'; S.ai[k] = el.dataset.id; save(); closeSheet(); render(); toast(({ liveModel: 'Set-by-set runs on ', bookModel: 'Playbook is written by ' }[k] || 'Coach is now ') + (el.dataset.id.split('/').pop() || 'the coach model')); },
   // data
   exportData() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(exportState())], { type: 'application/json' })); a.download = `hyper-backup-${dayKey()}.json`; a.click(); },
   resetAll() { if (confirm('Erase every workout, metric and setting on this device?') && confirm('Really? This cannot be undone.')) { replaceState(null); ui.tab = 'today'; ui.view = null; render(); } },

@@ -19,9 +19,16 @@ export async function listModels() {
   return modelCache;
 }
 
-export async function chat(messages, { onToken, json = false, signal, model } = {}) {
+// What each kind of call has cost, from OpenRouter's own accounting.
+function spent(kind, usage) {
+  if (!usage || !(+usage.cost >= 0)) return;
+  const s = S.ai.spend[kind] = S.ai.spend[kind] || { usd: 0, n: 0 };
+  s.usd += +usage.cost; s.n++; s.last = +usage.cost;
+}
+
+export async function chat(messages, { onToken, json = false, signal, model, kind = 'chat' } = {}) {
   if (!S.ai.key) throw new Error('Add your OpenRouter API key in You → Coach.');
-  const body = { model: model || S.ai.model, messages, stream: !!onToken };
+  const body = { model: model || S.ai.model, messages, stream: !!onToken, usage: { include: true } };
   if (json) body.response_format = { type: 'json_object' };
   let r = await fetch(`${API}/chat/completions`, { method: 'POST', headers: headers(), body: JSON.stringify(body), signal });
   if (!r.ok && json && r.status === 400) { // model without JSON mode: retry plain
@@ -38,6 +45,7 @@ export async function chat(messages, { onToken, json = false, signal, model } = 
   if (!onToken) {
     const j = await r.json();
     if (j.error) throw new Error(j.error.message || 'OpenRouter error');
+    spent(kind, j.usage);
     return j.choices?.[0]?.message?.content || '';
   }
   const reader = r.body.getReader(), dec = new TextDecoder();
@@ -54,6 +62,7 @@ export async function chat(messages, { onToken, json = false, signal, model } = 
       try {
         const j = JSON.parse(d);
         if (j.error) throw new Error(j.error.message || 'OpenRouter error');
+        if (j.usage) spent(kind, j.usage);
         const t = j.choices?.[0]?.delta?.content;
         if (t) { full += t; onToken(full); }
       } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
@@ -72,6 +81,9 @@ export function equipmentTxt() {
   return `${items.join('; ')}. Bar ${S.gear.barWeight} ${u}; plates per side ${st.map(x => `${fmt(x.p)}${isFinite(x.n) ? '×' + x.n : ''}`).join(', ')}${isFinite(mb) ? ` (that is every plate owned: heaviest loadable bar ${fmt(mb)} ${u})` : ''}; dumbbell step ${S.gear.dbStep} ${u}.`;
 }
 const standing = () => (S.ai.instructions || '').trim().slice(0, 2000);
+const playbook = () => (S.ai.playbook || '').trim().slice(0, 4000);
+const exNote = id => (S.exInfo[id]?.note || '').trim().slice(0, 240);
+const avoided = () => Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid);
 
 export function buildContext(checkin) {
   const p = S.profile, now = Date.now(), u = p.units;
@@ -83,6 +95,10 @@ export function buildContext(checkin) {
   L.push(`ATHLETE: goal hypertrophy; experience ${p.experience}; lifts ${p.daysPerWeek} days/week (can push to 5; other days incline treadmill walk); usual session ${p.sessionMin} min; bodyweight ${latestWeight() ?? 'unknown'} ${u}${p.age ? `; age ${p.age}` : ''}; units ${u}.`);
   if (p.notes) L.push(`BODY NOTES / CONSTRAINTS (respect these): ${p.notes}`);
   if (standing()) L.push(`STANDING INSTRUCTIONS FROM THE ATHLETE (follow these; they override your defaults): ${standing()}`);
+  if (playbook()) L.push(`COACHING PLAYBOOK FOR THIS ATHLETE'S BODY (standing rules distilled from their history and edited by the athlete; follow every rule unless today's note says otherwise):\n${playbook()}`);
+  const ln = Object.keys(S.exInfo).filter(id => exNote(id) && !S.exInfo[id].avoid);
+  if (ln.length) L.push(`ATHLETE'S STANDING NOTES PER LIFT (setup and cautions; respect them): ${ln.map(id => `${exById(id).name}: ${exNote(id)}`).join(' | ')}`);
+  if (avoided().length) L.push(`RULED OUT BY THE ATHLETE (never prescribe these): ${avoided().map(id => exById(id).name + (exNote(id) ? ` (${exNote(id)})` : '')).join('; ')}`);
   L.push(`EQUIPMENT (home garage gym, nothing else exists; bracketed limits and notes are hard constraints): ${equipmentTxt()}`);
   if (checkin) L.push(`TODAY'S CHECK-IN: energy ${checkin.energy}/5; sleep ${checkin.sleep ?? '?'} h; time available ${checkin.time} min; requested focus ${checkin.focus || 'auto'}${checkin.sore?.length ? `; sore: ${checkin.sore.map(m => MUSCLE_NAME[m]).join(', ')}` : ''}.${(checkin.note || '').trim() ? ` ATHLETE'S NOTE FOR TODAY (act on it): "${checkin.note.trim().slice(0, 500)}"` : ''}`);
   L.push('WEEKLY SETS PER MUSCLE (last 7d / prior 7d / target; hours since last trained):');
@@ -118,7 +134,7 @@ export function buildContext(checkin) {
   const lifts28 = lifts().filter(w => w.start > now - 28 * DAY).length;
   L.push(`ADHERENCE: ${lifts28} lifting sessions in the last 28 days; ${lifts().length} logged all-time.`);
   if (S.templates.length) L.push(`SAVED TEMPLATES: ${S.templates.map(t => `${t.name} [${t.exercises.map(e => `${e.sets}x ${exById(e.exId).name}`).join(', ')}]`).join(' | ')}`);
-  L.push(`EXERCISE MENU (available with this equipment; use these exact names when one fits): ${allExercises().filter(isAvailable).map(e => e.name).join('; ')}`);
+  L.push(`EXERCISE MENU (available with this equipment; use these exact names when one fits): ${allExercises().filter(e => isAvailable(e) && !S.exInfo[e.id]?.avoid).map(e => e.name).join('; ')}`);
   return L.join('\n');
 }
 
@@ -186,7 +202,7 @@ export async function generateAI(checkin) {
   const text = await chat([
     { role: 'system', content: systemPrompt(checkin) },
     { role: 'user', content: `Build today's session for the check-in above. Fit the time available including rests. Choose the focus from what is recovered and furthest behind on weekly sets unless a focus was requested. Use loads from my log where they exist. Reply with ONLY the JSON object: ${SCHEMA}` },
-  ], { json: true });
+  ], { json: true, kind: 'build' });
   const j = extractJSON(text);
   if (!j) throw new Error('The model did not return a workout. Try again or pick another model.');
   return planToWorkout(j);
@@ -197,12 +213,24 @@ export async function dayCall(checkin) {
   const text = await chat([
     { role: 'system', content: systemPrompt(checkin) },
     { role: 'user', content: `Make today's call for the check-in above: lift, cardio, or rest. Weigh lifts in the last 7 days against my target, hours since each muscle was trained, soreness, energy, sleep, time available, recent session ratings, food, my note for today and my standing instructions. Cardio can only use machines I own, or a walk/run outside. Reply with ONLY this JSON: {"call": "lift"|"cardio"|"rest", "headline": string (max 8 words, the instruction itself, e.g. "Treadmill, 30 minutes at incline 10"), "why": string (max 2 sentences, cite my numbers), "focus": "full"|"upper"|"lower"|"push"|"pull"|"legs"|null (only for lift), "cardio": null | {"kind": "walk"|"run"|"row"|"other", "where": string (e.g. "treadmill", "outside", "rower"), "minutes": integer, "incline": number|null, "speed": number|null (mph), "note": string (one short cue: effort, heart rate or pace)}}` },
-  ], { json: true });
+  ], { json: true, kind: 'call' });
   const j = extractJSON(text);
   if (!j || !['lift', 'cardio', 'rest'].includes(j.call)) throw new Error('The model did not make a call. Try again or pick another model.');
   const c = j.call === 'cardio' && j.cardio && typeof j.cardio === 'object' ? j.cardio : null;
   return { call: j.call, headline: String(j.headline || '').slice(0, 80), why: String(j.why || '').slice(0, 400), focus: j.focus || null, model: S.ai.model,
     cardio: c ? { kind: ['walk', 'run', 'row', 'other'].includes(c.kind) ? c.kind : 'other', where: String(c.where || '').slice(0, 40), min: clamp(c.minutes, 5, 180, 30), incline: +c.incline > 0 ? +c.incline : '', speed: +c.speed > 0 ? +c.speed : '', note: String(c.note || '').slice(0, 160) } : null };
+}
+
+// The playbook: have the strongest model read everything once and write down the standing rules
+// for this body, so that every later call (including cheap, fast models) just has to follow them.
+export async function writePlaybook() {
+  const text = await chat([
+    { role: 'system', content: systemPrompt(S.today) },
+    { role: 'user', content: `Write the coaching playbook for my body: the standing rules any coach, including a less capable model with no time to think, must follow when programming and adjusting my sessions. Build it from my body notes, standing instructions, equipment limits, per-lift notes, the pain and conditions in my session notes, and what my log shows about how I respond (where I progress, stall, skip sets or report pain). At most 14 short plain-text bullets starting with "- ", each concrete and checkable: movement, side, range of motion, load ceiling, substitution, set and rep bias, exercise order. Cover which lifts are my staples, what to avoid and what replaces it, any left/right handling, how much volume I actually recover from, and what to do when a named limit caps a lift. State only what my data or notes support; where the data is thin, write what to watch for instead of guessing. No diagnosis or medical claims, no preamble, no closing line, no workout block. If a playbook already exists in the data, revise it rather than starting over and keep rules I have evidently written myself.` },
+  ], { model: S.ai.bookModel || S.ai.model, kind: 'book' });
+  const out = text.replace(/```[\s\S]*?```/g, '').trim().slice(0, 4000);
+  if (out.length < 40) throw new Error('The model did not write a playbook. Try again or pick another model.');
+  return out;
 }
 
 // Between-sets coaching: one set was just logged; re-aim the rest of the session from it.
@@ -217,12 +245,14 @@ export async function liveCoach(w, ei, si) {
   const L = [
     `ATHLETE: hypertrophy, ${p.experience}, units ${u}.${p.notes ? ` BODY NOTES (hard constraints): ${p.notes}` : ''}`,
     standing() && `STANDING INSTRUCTIONS FROM THE ATHLETE: ${standing()}`,
+    playbook() && `COACHING PLAYBOOK FOR THIS ATHLETE'S BODY (follow it):\n${playbook()}`,
     `EQUIPMENT (bracketed limits are hard constraints): ${equipmentTxt()}`,
     w.checkin && `CHECK-IN: energy ${w.checkin.energy}/5, sleep ${w.checkin.sleep ?? '?'} h${(w.checkin.note || '').trim() ? `, note: "${w.checkin.note.trim().slice(0, 300)}"` : ''}. ${Math.round((Date.now() - w.start) / 6e4)} min into a session planned for ~${w.planned?.est || w.checkin.time || '?'} min.`,
     `SESSION "${w.title}" (weight x reps @RIR as logged; RIR = reps left in the tank, absent = not reported):`,
     ...w.exercises.map(row),
     lp && `LAST TIME on ${e.name} (${new Date(lp.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}): ${lp.sets.map(st).join(', ')}`,
-    e.comment && `ATHLETE NOTE ON THIS LIFT: ${e.comment}`,
+    exNote(e.exId) && `ATHLETE'S STANDING NOTE ON THIS LIFT: ${exNote(e.exId)}`,
+    e.comment && `ATHLETE NOTE ON THIS LIFT TODAY: ${e.comment}`,
     `JUST LOGGED: ${e.name}, set ${si + 1}: ${st(s)}. Target was ${fmt(s.w) || 'BW'} x ${s.t || e.repRange.join('-')} @RIR ${e.rir}. ${inc ? `Smallest load step on this lift: ${inc} ${u}.` : 'Bodyweight lift: the number is added load.'}${isFinite(cap) ? ` It cannot go above ${fmt(cap)} ${u}.` : ''}`,
   ].filter(Boolean);
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 30000);
@@ -232,7 +262,7 @@ export async function liveCoach(w, ei, si) {
       { role: 'system', content: `You are the coach inside a hypertrophy app, talking to the athlete in the rest between sets. Read the set they just logged against its target and re-aim the rest of the session. Reps in the tank are the signal: far more reps or more in the tank than targeted means the load is too light, so raise it enough that the next set lands in the rep range at the target RIR (estimate from reps-to-failure, do not creep up by one step when they are 15 reps over); short of the range or grinding means lower it or cut the rep target. Expect about one rep lost per set to fatigue. If the load cannot go up (equipment max, no smaller step), raise reps, slow the lowering or add a pause instead. If the set was on target, say so and change nothing. Only loads that can actually be set: multiples of the load step, never above a max. If this set changes what you expect on later lifts for the same muscles, adjust those too; otherwise leave them alone. ${TONE[S.ai.tone] || TONE.blunt}
 Reply with ONLY this JSON: {"say": string (max 2 short sentences to the athlete, with the numbers), "sets": [{"set": integer (set number of a REMAINING set of this lift), "weight": number|null, "reps": integer}], "later": [{"name": string (exact name of a later lift in this session), "weight": number|null, "reps": integer|null}]}` },
       { role: 'user', content: L.join('\n') },
-    ], { json: true, model: S.ai.liveModel || S.ai.model, signal: ctl.signal });
+    ], { json: true, model: S.ai.liveModel || S.ai.model, signal: ctl.signal, kind: 'live' });
   } catch (err) { throw new Error(err.name === 'AbortError' ? 'The coach took too long.' : err.message); } finally { clearTimeout(t); }
   const j = extractJSON(text);
   if (!j || !j.say) throw new Error('The coach sent back nothing usable.');
@@ -255,7 +285,7 @@ export async function readCardioImage(dataUrl) {
   const text = await chat([{ role: 'user', content: [
     { type: 'text', text: `This is a screenshot of one cardio workout summary (likely Apple Fitness or Apple Health). Today is ${dayKey()}. Read the numbers exactly as shown; use null for anything not visible, never guess. Reply with ONLY this JSON: {"found": boolean (false if this is not a workout summary), "kind": "run"|"walk"|"other", "date": "YYYY-MM-DD"|null, "minutes": number|null (workout time as decimal minutes, e.g. 0:31:30 = 31.5), "distance_mi": number|null (convert km to miles), "avg_hr": integer|null, "active_cal": integer|null, "total_cal": integer|null, "avg_pace": string|null, "elevation_ft": number|null}` },
     { type: 'image_url', image_url: { url: dataUrl } },
-  ] }], { json: true, model });
+  ] }], { json: true, model, kind: 'vision' });
   const j = extractJSON(text);
   if (!j || j.found === false || !(+j.minutes > 0)) throw new Error("Couldn't read a workout from that image. Enter it by hand below.");
   return { ...j, model, swapped };

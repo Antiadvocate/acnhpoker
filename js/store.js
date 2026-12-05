@@ -19,7 +19,8 @@ function defaults() {
     gear: { barWeight: 45, ezWeight: 25, plates: '45,35,25,10,5,2.5', dbStep: 5 },
     barPref: {},          // exId → 'oly' | 'ez'
     equipInfo: {},        // equipment id → { max, note }: load ceilings and quirks the coach must respect
-    ai: { key: '', model: 'anthropic/claude-sonnet-5.5', tone: 'blunt', instructions: '', live: 'button', liveModel: '' },
+    ai: { key: '', model: 'anthropic/claude-sonnet-5.5', tone: 'blunt', instructions: '', live: 'button', liveModel: '', playbook: '', playbookAt: 0, bookModel: '', spend: {} },
+    exInfo: {},           // exercise id → { note, avoid }: standing setup notes, and lifts ruled out
     today: null,          // today's check-in
     draft: null,          // generated-but-not-started workout
     active: null,         // workout in progress
