@@ -143,6 +143,7 @@ input.title { background: transparent; font-size: 26px; font-weight: 750; letter
 .vs { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14.5px; padding: 4px 0; } .vs small { display: block; }
 
 .cmt { font-size: 14px; padding: 9px 12px; background: transparent; border: 1px dashed var(--line); color: var(--muted); } .cmt:focus { color: var(--text); border-style: solid; }
+.live { background: var(--accent-soft); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; } .live p { margin: 0; font-size: 14.5px; } .live:empty { display: none; }
 .trow textarea { background: var(--card); } .trow .chip { background: var(--card); } .trow .chip.on { background: var(--accent); }
 
 .fuel { display: flex; flex-direction: column; gap: 6px; } .fuel span { font-size: 13px; color: var(--muted); font-weight: 550; } .fuel b { font-size: 22px; letter-spacing: -.01em; } .fuel .bt i { background: var(--accent); opacity: 1; border-radius: 4px; }

@@ -1,7 +1,7 @@
 // OpenRouter: model list, streaming chat, and the coach's view of your data.
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, guessMuscle, guessLoad } from './data.js';
-import { S, DAY, dayKey, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, targets, exerciseSeries, trainedExercises, latestWeight, capacity } from './store.js';
-import { makeExercise, estMinutes, needMap } from './engine.js';
+import { S, DAY, dayKey, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, targets, exerciseSeries, trainedExercises, latestWeight, capacity, lastPerf, loadCap, plateStock, maxBarLoad } from './store.js';
+import { makeExercise, estMinutes, needMap, increment } from './engine.js';
 import { nutritionView } from './nutrition.js';
 
 const API = 'https://openrouter.ai/api/v1';
@@ -65,6 +65,14 @@ export async function chat(messages, { onToken, json = false, signal, model } = 
 // ---------- context ----------
 const setsTxt = ex => doneSets(ex).map(s => `${fmt(s.w) || 'BW'}x${s.r}${s.rir != null ? `@${s.rir}` : ''}`).join(',');
 
+// Equipment with the athlete's own limits and quirks attached; shared by every prompt.
+export function equipmentTxt() {
+  const u = S.profile.units, st = plateStock(), mb = maxBarLoad();
+  const items = EQUIPMENT.filter(e => S.equipment[e.id]).map(e => { const i = S.equipInfo[e.id] || {}, x = [+i.max > 0 && `MAX LOAD ${fmt(i.max)} ${u}`, i.note && String(i.note).trim().slice(0, 300)].filter(Boolean); return x.length ? `${e.name} [${x.join('; ')}]` : e.name; });
+  return `${items.join('; ')}. Bar ${S.gear.barWeight} ${u}; plates per side ${st.map(x => `${fmt(x.p)}${isFinite(x.n) ? '×' + x.n : ''}`).join(', ')}${isFinite(mb) ? ` (that is every plate owned: heaviest loadable bar ${fmt(mb)} ${u})` : ''}; dumbbell step ${S.gear.dbStep} ${u}.`;
+}
+const standing = () => (S.ai.instructions || '').trim().slice(0, 2000);
+
 export function buildContext(checkin) {
   const p = S.profile, now = Date.now(), u = p.units;
   const vol = muscleVolume(now - 7 * DAY), prev = muscleVolume(now - 14 * DAY, now - 7 * DAY), T = targets(), nm = needMap(checkin || {});
@@ -74,8 +82,9 @@ export function buildContext(checkin) {
   L.push(`NOW: ${d.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' })}, ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`);
   L.push(`ATHLETE: goal hypertrophy; experience ${p.experience}; lifts ${p.daysPerWeek} days/week (can push to 5; other days incline treadmill walk); usual session ${p.sessionMin} min; bodyweight ${latestWeight() ?? 'unknown'} ${u}${p.age ? `; age ${p.age}` : ''}; units ${u}.`);
   if (p.notes) L.push(`BODY NOTES / CONSTRAINTS (respect these): ${p.notes}`);
-  L.push(`EQUIPMENT (home garage gym, nothing else exists): ${EQUIPMENT.filter(e => S.equipment[e.id]).map(e => e.name).join('; ')}. Bar ${S.gear.barWeight} ${u}; plates ${S.gear.plates}; dumbbell step ${S.gear.dbStep} ${u}.`);
-  if (checkin) L.push(`TODAY'S CHECK-IN: energy ${checkin.energy}/5; sleep ${checkin.sleep ?? '?'} h; time available ${checkin.time} min; requested focus ${checkin.focus || 'auto'}${checkin.sore?.length ? `; sore: ${checkin.sore.map(m => MUSCLE_NAME[m]).join(', ')}` : ''}.`);
+  if (standing()) L.push(`STANDING INSTRUCTIONS FROM THE ATHLETE (follow these; they override your defaults): ${standing()}`);
+  L.push(`EQUIPMENT (home garage gym, nothing else exists; bracketed limits and notes are hard constraints): ${equipmentTxt()}`);
+  if (checkin) L.push(`TODAY'S CHECK-IN: energy ${checkin.energy}/5; sleep ${checkin.sleep ?? '?'} h; time available ${checkin.time} min; requested focus ${checkin.focus || 'auto'}${checkin.sore?.length ? `; sore: ${checkin.sore.map(m => MUSCLE_NAME[m]).join(', ')}` : ''}.${(checkin.note || '').trim() ? ` ATHLETE'S NOTE FOR TODAY (act on it): "${checkin.note.trim().slice(0, 500)}"` : ''}`);
   L.push('WEEKLY SETS PER MUSCLE (last 7d / prior 7d / target; hours since last trained):');
   L.push(MUSCLES.map(m => `${m.name} ${fmt(vol[m.id] || 0)}/${fmt(prev[m.id] || 0)}/${T[m.id]} (${nm[m.id].hrs > 900 ? 'never' : Math.round(nm[m.id].hrs) + 'h'})`).join('; '));
   if (ws.length) {
@@ -122,7 +131,7 @@ const SCHEMA = '{"title": string, "rationale": string (2 sentences max, why this
 
 export function systemPrompt(checkin) {
   return `You are the coach inside Hyper, a personal hypertrophy training app. One athlete, their data is below.
-Principles: muscle growth first. Roughly 10–20 hard sets per muscle per week, each muscle about twice a week, most sets 0–3 reps from failure, 5–30 reps with compounds mostly 6–12 and isolations 10–20, progressive overload via double progression, favour movements loaded in the stretched position, cut junk volume. Calibrate to demonstrated capacity, not to the plan: compare each Rx with what was actually done. Where they beat it or left reps in the tank, the prescription was too easy, so raise it; where they fell short or skipped sets, hold or trim; then ask for slightly more than they showed (one rep per set, or the smallest load jump). Size the session to the sets and pace they really complete. Keep their staple lifts stable from week to week so progress is measurable; rotate an exercise only for a reason. Read the athlete's post-session ratings, conditions and per-lift notes as context for the numbers: a bad session under bad conditions (poor sleep, fasted, rushed) is not a capacity drop, and reported pain on a lift means change the lift or the setup. Nutrition: for growth they need roughly 0.7–1 g protein per lb bodyweight and enough energy to gain or at least hold weight; tie what the food log shows to what the training log shows (stalls, bad sessions, bodyweight trend). Their food app deliberately describes instead of grading, so describe: no scolding about untracked days or off-reference days, just what the numbers suggest and one concrete thing to try. Adjust volume to recovery signals (sleep, energy, soreness, stalled or falling numbers). Prescribe ONLY with the equipment listed. Treat body notes as hard constraints; you are not a clinician.
+Principles: muscle growth first. Roughly 10–20 hard sets per muscle per week, each muscle about twice a week, most sets 0–3 reps from failure, 5–30 reps with compounds mostly 6–12 and isolations 10–20, progressive overload via double progression, favour movements loaded in the stretched position, cut junk volume. Calibrate to demonstrated capacity, not to the plan: compare each Rx with what was actually done. Where they beat it or left reps in the tank, the prescription was too easy, so raise it; where they fell short or skipped sets, hold or trim; then ask for slightly more than they showed (one rep per set, or the smallest load jump). Size the session to the sets and pace they really complete. Keep their staple lifts stable from week to week so progress is measurable; rotate an exercise only for a reason. Read the athlete's post-session ratings, conditions and per-lift notes as context for the numbers: a bad session under bad conditions (poor sleep, fasted, rushed) is not a capacity drop, and reported pain on a lift means change the lift or the setup. Nutrition: for growth they need roughly 0.7–1 g protein per lb bodyweight and enough energy to gain or at least hold weight; tie what the food log shows to what the training log shows (stalls, bad sessions, bodyweight trend). Their food app deliberately describes instead of grading, so describe: no scolding about untracked days or off-reference days, just what the numbers suggest and one concrete thing to try. Adjust volume to recovery signals (sleep, energy, soreness, stalled or falling numbers). Prescribe ONLY with the equipment listed, and never a load above an equipment max or beyond the plates owned: when a ceiling caps the load, progress with reps, slower lowering, pauses in the stretch, one limb at a time, or a harder variation. Not every day is a lifting day: a treadmill or rower session, a walk outside, or nothing at all is a legitimate call when recovery, the week's lifting count, sleep, soreness or food say so; when you call cardio give the machine or place, minutes, and incline/speed or effort. Treat body notes as hard constraints; you are not a clinician.
 ${TONE[S.ai.tone] || TONE.blunt}
 Be specific: exercises, sets, reps, loads, numbers from their log. Keep answers short unless asked for depth. Plain text with light markdown.
 When you prescribe a session or the athlete asks you to build/save a workout or template, include exactly one fenced code block tagged workout containing JSON of this shape (the app turns it into a startable workout):
@@ -181,6 +190,56 @@ export async function generateAI(checkin) {
   const j = extractJSON(text);
   if (!j) throw new Error('The model did not return a workout. Try again or pick another model.');
   return planToWorkout(j);
+}
+
+// One quick answer to "what should I do today?": lift, cardio or rest, from everything in the log.
+export async function dayCall(checkin) {
+  const text = await chat([
+    { role: 'system', content: systemPrompt(checkin) },
+    { role: 'user', content: `Make today's call for the check-in above: lift, cardio, or rest. Weigh lifts in the last 7 days against my target, hours since each muscle was trained, soreness, energy, sleep, time available, recent session ratings, food, my note for today and my standing instructions. Cardio can only use machines I own, or a walk/run outside. Reply with ONLY this JSON: {"call": "lift"|"cardio"|"rest", "headline": string (max 8 words, the instruction itself, e.g. "Treadmill, 30 minutes at incline 10"), "why": string (max 2 sentences, cite my numbers), "focus": "full"|"upper"|"lower"|"push"|"pull"|"legs"|null (only for lift), "cardio": null | {"kind": "walk"|"run"|"row"|"other", "where": string (e.g. "treadmill", "outside", "rower"), "minutes": integer, "incline": number|null, "speed": number|null (mph), "note": string (one short cue: effort, heart rate or pace)}}` },
+  ], { json: true });
+  const j = extractJSON(text);
+  if (!j || !['lift', 'cardio', 'rest'].includes(j.call)) throw new Error('The model did not make a call. Try again or pick another model.');
+  const c = j.call === 'cardio' && j.cardio && typeof j.cardio === 'object' ? j.cardio : null;
+  return { call: j.call, headline: String(j.headline || '').slice(0, 80), why: String(j.why || '').slice(0, 400), focus: j.focus || null, model: S.ai.model,
+    cardio: c ? { kind: ['walk', 'run', 'row', 'other'].includes(c.kind) ? c.kind : 'other', where: String(c.where || '').slice(0, 40), min: clamp(c.minutes, 5, 180, 30), incline: +c.incline > 0 ? +c.incline : '', speed: +c.speed > 0 ? +c.speed : '', note: String(c.note || '').slice(0, 160) } : null };
+}
+
+// Between-sets coaching: one set was just logged; re-aim the rest of the session from it.
+// Deliberately a small prompt (no history dump) so it is fast and cheap enough to use every set.
+export async function liveCoach(w, ei, si) {
+  const e = w.exercises[ei], ex = exById(e.exId), s = e.sets[si], u = S.profile.units, p = S.profile, lp = lastPerf(e.exId), cap = loadCap(ex), inc = increment(ex);
+  const st = x => `${fmt(x.w) || 'BW'}x${x.r}${x.rir != null ? `@${x.rir}` : ''}`;
+  const row = (x, i) => {
+    const todo = x.sets.map((q, k) => ({ q, k })).filter(o => !o.q.done), c = loadCap(exById(x.exId));
+    return `${i + 1}. ${x.name} [Rx ${x.plan ? `${x.plan.n}x${x.plan.w ? x.plan.w + 'x' : ''}${x.plan.lo}-${x.plan.hi}` : `${x.sets.length}x${x.repRange[0]}-${x.repRange[1]}`} @RIR ${x.rir}, rest ${x.restSec}s${isFinite(c) ? `, max load ${fmt(c)}` : ''}] done: ${x.sets.filter(q => q.done).map(st).join(', ') || 'none'}; remaining: ${todo.map(o => `set ${o.k + 1} ${fmt(o.q.w) || '?'}x${o.q.t || x.repRange.join('-')}`).join(', ') || 'none'}`;
+  };
+  const L = [
+    `ATHLETE: hypertrophy, ${p.experience}, units ${u}.${p.notes ? ` BODY NOTES (hard constraints): ${p.notes}` : ''}`,
+    standing() && `STANDING INSTRUCTIONS FROM THE ATHLETE: ${standing()}`,
+    `EQUIPMENT (bracketed limits are hard constraints): ${equipmentTxt()}`,
+    w.checkin && `CHECK-IN: energy ${w.checkin.energy}/5, sleep ${w.checkin.sleep ?? '?'} h${(w.checkin.note || '').trim() ? `, note: "${w.checkin.note.trim().slice(0, 300)}"` : ''}. ${Math.round((Date.now() - w.start) / 6e4)} min into a session planned for ~${w.planned?.est || w.checkin.time || '?'} min.`,
+    `SESSION "${w.title}" (weight x reps @RIR as logged; RIR = reps left in the tank, absent = not reported):`,
+    ...w.exercises.map(row),
+    lp && `LAST TIME on ${e.name} (${new Date(lp.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}): ${lp.sets.map(st).join(', ')}`,
+    e.comment && `ATHLETE NOTE ON THIS LIFT: ${e.comment}`,
+    `JUST LOGGED: ${e.name}, set ${si + 1}: ${st(s)}. Target was ${fmt(s.w) || 'BW'} x ${s.t || e.repRange.join('-')} @RIR ${e.rir}. ${inc ? `Smallest load step on this lift: ${inc} ${u}.` : 'Bodyweight lift: the number is added load.'}${isFinite(cap) ? ` It cannot go above ${fmt(cap)} ${u}.` : ''}`,
+  ].filter(Boolean);
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 30000);
+  let text;
+  try {
+    text = await chat([
+      { role: 'system', content: `You are the coach inside a hypertrophy app, talking to the athlete in the rest between sets. Read the set they just logged against its target and re-aim the rest of the session. Reps in the tank are the signal: far more reps or more in the tank than targeted means the load is too light, so raise it enough that the next set lands in the rep range at the target RIR (estimate from reps-to-failure, do not creep up by one step when they are 15 reps over); short of the range or grinding means lower it or cut the rep target. Expect about one rep lost per set to fatigue. If the load cannot go up (equipment max, no smaller step), raise reps, slow the lowering or add a pause instead. If the set was on target, say so and change nothing. Only loads that can actually be set: multiples of the load step, never above a max. If this set changes what you expect on later lifts for the same muscles, adjust those too; otherwise leave them alone. ${TONE[S.ai.tone] || TONE.blunt}
+Reply with ONLY this JSON: {"say": string (max 2 short sentences to the athlete, with the numbers), "sets": [{"set": integer (set number of a REMAINING set of this lift), "weight": number|null, "reps": integer}], "later": [{"name": string (exact name of a later lift in this session), "weight": number|null, "reps": integer|null}]}` },
+      { role: 'user', content: L.join('\n') },
+    ], { json: true, model: S.ai.liveModel || S.ai.model, signal: ctl.signal });
+  } catch (err) { throw new Error(err.name === 'AbortError' ? 'The coach took too long.' : err.message); } finally { clearTimeout(t); }
+  const j = extractJSON(text);
+  if (!j || !j.say) throw new Error('The coach sent back nothing usable.');
+  const num = x => +x > 0 ? +x : null;
+  return { src: 'coach', say: String(j.say).slice(0, 360),
+    sets: (Array.isArray(j.sets) ? j.sets : []).map(x => ({ set: Math.round(+x.set), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps) })).filter(x => x.set > 0 && (x.w || x.r)),
+    later: (Array.isArray(j.later) ? j.later : []).map(x => ({ name: String(x.name || ''), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps) })).filter(x => x.name && (x.w || x.r)) };
 }
 
 // Read a cardio session off a screenshot (Apple Fitness / Health summary) with a vision model.

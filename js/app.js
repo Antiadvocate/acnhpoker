@@ -1,7 +1,7 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
-import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep } from './store.js';
-import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups, progression } from './engine.js';
-import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage } from './ai.js';
+import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad } from './store.js';
+import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups, progression, liveAdjust, offTarget } from './engine.js';
+import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
 import { syncNutrition, importNutritionBackup, nutritionKey, nutritionView, NUTRITION_URL } from './nutrition.js';
@@ -31,7 +31,7 @@ function checkin() {
   const k = dayKey();
   if (!S.today || S.today.date !== k) {
     const sl = S.sleepLog.find(x => x.date === k);
-    S.today = { date: k, energy: 3, sleep: sl ? sl.hours : 7, time: +S.profile.sessionMin || 60, focus: 'auto', sore: [] };
+    S.today = { date: k, energy: 3, sleep: sl ? sl.hours : 7, time: +S.profile.sessionMin || 60, focus: 'auto', sore: [], note: '' };
   }
   return S.today;
 }
@@ -42,7 +42,7 @@ function cardioSheet() {
   openSheet(`<h2>Log cardio</h2>
   <label class="btn wide ${ui.reading ? 'busy' : ''}">${ui.reading ? '<span class="spin"></span> Reading the screenshot…' : 'Read it from a screenshot'}<input type="file" accept="image/*" data-file="cardio" hidden ${ui.reading ? 'disabled' : ''}></label>
   <p class="muted small">${c.from ? esc(c.from) : 'Screenshot the workout summary in Apple Fitness and pick it here. The image goes to your OpenRouter model, the numbers land below for you to check.'}</p>
-  <div class="field"><span>Type</span>${chips('ui.cardio.kind', [['walk', 'Incline walk'], ['run', 'Run'], ['other', 'Other']], c.kind)}</div>
+  <div class="field"><span>Type</span>${chips('ui.cardio.kind', [['walk', 'Incline walk'], ['run', 'Run'], ['row', 'Row'], ['other', 'Other']], c.kind)}</div>
   <div class="three">${f('min', 'Minutes')}${f('dist', 'Miles')}${f('incline', 'Incline %')}</div>
   <div class="three">${f('speed', 'Speed mph')}${f('hr', 'Avg HR', 'numeric')}${f('cal', 'Active kcal', 'numeric')}</div>
   <label class="field"><span>Date</span><input type="date" data-bind="ui.cardio.date" value="${esc(c.date)}" max="${dayKey()}"></label>
@@ -142,9 +142,12 @@ function vToday() {
       <div><span>Time</span><div class="stepper"><button data-a="step" data-path="today.time" data-d="-5">−</button><b>${c.time} min</b><button data-a="step" data-path="today.time" data-d="5">+</button></div></div></div>
     <div class="field"><span>Focus</span>${chips('today.focus', [['auto', 'Auto'], ...Object.entries(SESSION_TYPES).map(([k, v]) => [k, v.name])], c.focus)}</div>
     <div class="field"><span>Sore</span><div class="chips">${MUSCLES.map(m => `<button class="chip sm ${c.sore.includes(m.id) ? 'on' : ''}" data-a="sore" data-m="${m.id}">${m.name}</button>`).join('')}</div></div>
+    <label class="field"><span>Anything the coach should know today?</span><textarea rows="2" data-bind="today.note" placeholder="Short on time, elbow is cranky, want legs, keep it to the multi-gym…">${esc(c.note || '')}</textarea></label>
   </section>
   <section class="card rec"><div class="eyebrow">Today's call</div><h2>${esc(rec.head)}</h2><p class="muted">${esc(rec.detail)}</p>
+    ${callBox(c.call)}
     <div class="row"><button class="btn primary" data-a="buildAI" ${ui.building ? 'disabled' : ''}>${ui.building ? '<span class="spin"></span> Coach is thinking…' : 'Build with coach'}</button><button class="btn" data-a="buildQuick">Quick build</button></div>
+    <button class="btn ghost wide" data-a="dayCall" ${ui.calling ? 'disabled' : ''}>${ui.calling ? '<span class="spin"></span> Coach is deciding…' : c.call ? 'Ask the coach again' : 'Lift, cardio or rest? Ask the coach'}</button>
     ${rec.kind !== 'lift' ? `<button class="btn ghost wide" data-a="walkSheet">Log cardio instead</button>` : ''}
   </section>
   ${d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${estMinutes(d.exercises)} min · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${planRows(d.exercises)}
@@ -158,6 +161,40 @@ function vToday() {
   <button class="btn ghost wide" data-a="emptyStart">Start an empty workout</button>`;
 }
 
+const callRx = k => [k.where, `${k.min} min`, k.incline && `incline ${k.incline}%`, k.speed && `${k.speed} mph`].filter(Boolean).join(' · ');
+function callBox(k) {
+  if (!k) return '';
+  return `<div class="live"><div class="eyebrow">Coach's call · ${esc((k.model || '').split('/').pop())}</div><b>${esc(k.headline || ({ lift: 'Lift', cardio: 'Cardio', rest: 'Rest' })[k.call])}</b><p>${esc(k.why)}</p>
+  ${k.cardio ? `<span class="muted small">${esc(callRx(k.cardio))}${k.cardio.note ? ' · ' + esc(k.cardio.note) : ''}</span>` : ''}
+  <div class="row">${k.call === 'lift' ? '<button class="btn primary sm" data-a="callBuild">Build that session</button>' : k.call === 'cardio' && k.cardio ? '<button class="btn primary sm" data-a="callCardio">Log it when done</button>' : ''}<button class="btn ghost sm" data-a="callDrop">Clear</button></div></div>`;
+}
+
+// ---------- set-by-set coaching ----------
+const LIVE = [['off', 'Off'], ['button', 'When I ask'], ['auto', 'Automatic']];
+const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+function liveBox(e, ei) {
+  const l = e.live; if (!l) return '';
+  if (l.loading) return `<div class="live"><span class="muted small"><span class="spin"></span> Coach is reading set ${l.si + 1}…</span></div>`;
+  const what = x => [x.w ? `${fmt(x.w)} ${U()}` : '', x.r ? `${x.r} reps` : ''].filter(Boolean).join(' × ');
+  const ch = [...l.sets.map(x => `Set ${x.set}: ${what(x)}`), ...l.later.map(x => `${x.name}: ${what(x)}`)];
+  return `<div class="live"><div class="eyebrow">${l.src === 'coach' ? 'Coach' : 'App math'} · after set ${l.si + 1}</div><p>${esc(l.say)}</p>${ch.length ? `<span class="muted small">${ch.map(esc).join(' · ')}</span>` : ''}
+  <div class="row">${l.applied ? '<span class="tag on">Applied</span>' : ch.length ? `<button class="btn primary sm" data-a="liveApply" data-ei="${ei}">Apply</button>` : ''}<button class="btn ghost sm" data-a="liveDismiss" data-ei="${ei}">Dismiss</button></div></div>`;
+}
+function paintLive(e) { const ei = S.active ? S.active.exercises.indexOf(e) : -1, el = $('#live' + ei); if (el) el.innerHTML = liveBox(e, ei); }
+async function askLive(e, si) {
+  const w = S.active, id = w.id;
+  e.live = { loading: true, si }; paintLive(e);
+  let res = null;
+  if (S.ai.key) { try { res = await liveCoach(w, w.exercises.indexOf(e), si); } catch (err) { toast(`${err.message} Used the app's own math.`, 4000); } }
+  if (S.active?.id !== id || !S.active.exercises.includes(e)) return;
+  if (!res) res = liveAdjust(e, si);
+  // Show only loads that can really be set: clamp to each lift's ceiling before the athlete sees them.
+  const lim = (x, t) => { if (x.w) x.w = Math.min(x.w, loadCap(exById(t.exId))); };
+  res.sets.forEach(x => lim(x, e));
+  res.later = res.later.filter(x => { const t = w.exercises.find(q => q !== e && norm(q.name) === norm(x.name)); if (t) lim(x, t); return !!t; });
+  e.live = { ...res, si }; save(); paintLive(e);
+}
+
 function vWorkout() {
   const w = S.active;
   const total = w.exercises.reduce((a, e) => a + e.sets.length, 0), done = w.exercises.reduce((a, e) => a + e.sets.filter(s => s.done).length, 0);
@@ -165,6 +202,7 @@ function vWorkout() {
   <div class="progress"><i style="width:${total ? done / total * 100 : 0}%"></i></div>
   <input class="title" data-bind="active.title" value="${esc(w.title)}" aria-label="Workout name">
   ${w.rationale ? `<p class="muted small pad">${esc(w.rationale)}</p>` : ''}
+  <div class="field pad"><span>Set-by-set coach${S.ai.key ? '' : ' (no key: app math)'}</span>${chips('ai.live', LIVE, S.ai.live)}</div>
   ${w.exercises.map((e, ei) => {
     const ex = exById(e.exId), lp = lastPerf(e.exId);
     return `<section class="card ex"><div class="head"><div><h3>${esc(e.name)}</h3><span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}</span></div><button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Exercise options">⋯</button></div>
@@ -179,7 +217,8 @@ function vWorkout() {
       <button class="tick" data-a="done" data-ei="${ei}" data-si="${si}" aria-label="Complete set">✓</button></div>`;
     }).join('')}</div>
     <input class="cmt" data-bind="active.exercises.${ei}.comment" value="${esc(e.comment || '')}" placeholder="Note on this lift (feel, pain, setup)…" aria-label="Note on this lift">
-    <div class="row"><button class="btn ghost sm" data-a="addSet" data-ei="${ei}">+ Set</button>${e.sets.length > 1 ? `<button class="btn ghost sm" data-a="delSet" data-ei="${ei}">− Set</button>` : ''}</div></section>`;
+    <div id="live${ei}">${liveBox(e, ei)}</div>
+    <div class="row"><button class="btn ghost sm" data-a="addSet" data-ei="${ei}">+ Set</button>${e.sets.length > 1 ? `<button class="btn ghost sm" data-a="delSet" data-ei="${ei}">− Set</button>` : ''}${S.ai.live !== 'off' && e.sets.some(s => s.done) ? `<button class="btn sm" data-a="liveAsk" data-ei="${ei}">Coach that set</button>` : ''}</div></section>`;
   }).join('')}
   <button class="btn wide" data-a="pickOpen" data-mode="add">+ Add exercise</button>
   <button class="btn ghost wide danger" data-a="cancelWorkout">Discard workout</button>
@@ -255,10 +294,15 @@ function vYou() {
     ${nutritionKey() && !S.ai.key ? '<button class="btn wide" data-a="keyBorrow">Use the key from my Nutrition app</button>' : ''}<p class="muted small">Stored only in this browser and sent only to openrouter.ai. Get one at openrouter.ai/keys.</p>
     <div class="field"><span>Model</span><button class="item boxed" data-a="modelSheet"><div><b>${esc(S.ai.model)}</b><span class="muted small">Tap to browse every model on OpenRouter</span></div><span class="chev">›</span></button></div>
     <div class="field"><span>Tone</span>${chips('ai.tone', [['blunt', 'Blunt'], ['balanced', 'Balanced'], ['gentle', 'Gentle']], S.ai.tone)}</div>
+    <label class="field"><span>Standing instructions for the coach</span><textarea data-bind="ai.instructions" rows="4" placeholder="Anything it should always do or never do: no back squats, always start with legs, I train fasted in the morning, keep sessions under 12 sets, superset arms…">${esc(S.ai.instructions)}</textarea></label>
+    <div class="field"><span>Set-by-set coaching</span>${chips('ai.live', LIVE, S.ai.live)}<span class="muted small">After a set, the coach reads what you did against the target and re-aims the remaining sets. Automatic only speaks up when a set lands off target. You can flip this mid-workout too.</span></div>
+    <div class="field"><span>Model for set-by-set</span><button class="item boxed" data-a="modelSheet" data-for="liveModel"><div><b>${esc(S.ai.liveModel || 'Same as the coach')}</b><span class="muted small">It runs often, so a fast, cheap model here saves tokens</span></div><span class="chev">›</span></button></div>
   </section>
   <section class="card"><h2>Equipment</h2>${equipList()}
+    ${(() => { const set = EQUIPMENT.filter(e => S.equipment[e.id] && (+S.equipInfo[e.id]?.max > 0 || (S.equipInfo[e.id]?.note || '').trim())); return `<button class="btn wide" data-a="equipSheet">Limits and quirks${set.length ? ` · ${set.length} set` : ''}</button>${set.map(e => `<span class="muted small">${esc(e.name)}: ${esc([+S.equipInfo[e.id].max > 0 && `max ${fmt(S.equipInfo[e.id].max)} ${U()}`, (S.equipInfo[e.id].note || '').trim()].filter(Boolean).join(' · '))}</span>`).join('')}`; })()}
     <div class="three"><label><span>Olympic bar</span><input inputmode="decimal" data-bind="gear.barWeight" data-num="1" value="${esc(S.gear.barWeight)}"></label><label><span>EZ bar</span><input inputmode="decimal" data-bind="gear.ezWeight" data-num="1" value="${esc(S.gear.ezWeight)}"></label><label><span>Dumbbell jump</span><input inputmode="decimal" data-bind="gear.dbStep" data-num="1" value="${esc(S.gear.dbStep)}"></label></div>
-    <label class="field"><span>Plates you own (one of each pair)</span><input data-bind="gear.plates" value="${esc(S.gear.plates)}"></label>
+    <label class="field"><span>Plates per side. Add x and a number for how many pairs you own: 45x2, 25, 10x2</span><input data-bind="gear.plates" data-render="blur" value="${esc(S.gear.plates)}"></label>
+    <span class="muted small">${isFinite(maxBarLoad()) ? `Heaviest bar you can load: ${fmt(maxBarLoad())} ${U()}. The builder and the coach won't go past it.` : 'A plate with no count is treated as unlimited.'}</span>
   </section>
   <section class="card"><h2>Data</h2>
     <div class="list">
@@ -400,15 +444,26 @@ function exMenuSheet(ei) {
   <button class="btn ghost wide danger" data-a="exRemove" data-ei="${ei}">Remove from workout</button>`);
 }
 
-async function modelSheet() {
+function equipSheet() {
+  const own = EQUIPMENT.filter(e => S.equipment[e.id]);
+  for (const e of own) S.equipInfo[e.id] = S.equipInfo[e.id] || { max: '', note: '' };
+  openSheet(`<h2>Limits and quirks</h2><p class="muted small">Per piece of equipment: the heaviest it goes, and anything odd about it. The coach treats these as hard constraints and the builder never loads past a max.</p>
+  ${own.map(e => `<div class="trow"><b>${esc(e.name)}</b><label><span class="muted small">Heaviest load (${U()}), blank for no limit</span><input inputmode="decimal" data-num="1" data-bind="equipInfo.${e.id}.max" value="${esc(S.equipInfo[e.id].max)}" placeholder="e.g. 150"></label>
+    <textarea rows="2" data-bind="equipInfo.${e.id}.note" placeholder="Quirks: stack jumps in 12.5s, sticks above 120, only one handle, seat doesn't adjust…">${esc(S.equipInfo[e.id].note)}</textarea></div>`).join('')}
+  <button class="btn primary big" data-a="equipDone">Done</button>`);
+}
+
+async function modelSheet(el) {
+  if (el) ui.modelFor = el.dataset.for || 'model';
+  const key = ui.modelFor || 'model';
   openSheet(`<h2>Pick a model</h2><div class="empty small"><span class="spin"></span> Loading OpenRouter's list…</div>`);
   try { ui.models = await listModels(); } catch (e) { openSheet(`<h2>Pick a model</h2><p class="muted">${esc(e.message)}</p><label class="field"><span>Or type a model id</span><input data-bind="ai.model" value="${esc(S.ai.model)}"></label>`); return; }
   const sorts = { name: (a, b) => a.name.localeCompare(b.name), cheap: (a, b) => (a.pin + a.pout) - (b.pin + b.pout), pricey: (a, b) => (b.pin + b.pout) - (a.pin + a.pout), new: (a, b) => b.created - a.created };
   const ms = [...ui.models].sort(sorts[ui.modelSort]);
   const price = m => m.pin + m.pout === 0 ? 'free' : `$${fmt(m.pin)} in · $${fmt(m.pout)} out /M`;
-  openSheet(`<h2>Pick a model</h2><input data-filter=".pk" placeholder="Search ${ms.length} models" autocomplete="off">
+  openSheet(`<h2>${key === 'liveModel' ? 'Model for set-by-set' : 'Pick a model'}</h2><input data-filter=".pk" placeholder="Search ${ms.length} models" autocomplete="off">
   <div class="chips">${[['name', 'A–Z'], ['new', 'Newest'], ['cheap', 'Cheapest'], ['pricey', 'Priciest']].map(([v, l]) => `<button class="chip sm ${ui.modelSort === v ? 'on' : ''}" data-a="modelSort" data-v="${v}">${l}</button>`).join('')}</div>
-  <div class="list scroll tall">${ms.map(m => `<button class="item pk ${m.id === S.ai.model ? 'sel' : ''}" data-a="modelPick" data-id="${esc(m.id)}" data-s="${esc((m.name + ' ' + m.id).toLowerCase())}"><div><b>${esc(m.name)}</b><span class="muted small">${esc(m.id)}</span><span class="muted small">${price(m)} · ${Math.round(m.ctx / 1000)}k context</span></div>${m.id === S.ai.model ? '<span class="tag on">Current</span>' : ''}</button>`).join('')}</div>`);
+  <div class="list scroll tall">${key === 'liveModel' ? `<button class="item ${S.ai.liveModel ? '' : 'sel'}" data-a="modelPick" data-id=""><div><b>Same as the coach</b><span class="muted small">${esc(S.ai.model)}</span></div>${S.ai.liveModel ? '' : '<span class="tag on">Current</span>'}</button>` : ''}${ms.map(m => `<button class="item pk ${m.id === S.ai[key] ? 'sel' : ''}" data-a="modelPick" data-id="${esc(m.id)}" data-s="${esc((m.name + ' ' + m.id).toLowerCase())}"><div><b>${esc(m.name)}</b><span class="muted small">${esc(m.id)}</span><span class="muted small">${price(m)} · ${Math.round(m.ctx / 1000)}k context</span></div>${m.id === S.ai[key] ? '<span class="tag on">Current</span>' : ''}</button>`).join('')}</div>`);
 }
 
 function keySheet() {
@@ -448,6 +503,26 @@ const A = {
     try { S.draft = await generateAI(checkin()); }
     catch (e) { toast(e.message + ' Used the quick builder instead.', 5000); S.draft = generateLocal(checkin()); }
     ui.building = false; save(); render(); $('#draft')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  },
+  async dayCall() {
+    if (!S.ai.key) return keySheet();
+    ui.calling = true; render();
+    try { checkin().call = await dayCall(checkin()); } catch (e) { toast(e.message, 5000); }
+    ui.calling = false; save(); render();
+  },
+  callBuild() { const c = checkin(); if (SESSION_TYPES[c.call?.focus]) c.focus = c.call.focus; A.buildAI(); },
+  callCardio() { const k = checkin().call.cardio; ui.cardio = { kind: k.kind, min: k.min, dist: '', incline: k.incline, speed: k.speed, hr: '', cal: '', date: dayKey(), from: `Coach's call: ${callRx(k)}${k.note ? '. ' + k.note : ''}. Change the numbers to what you actually did, then log.` }; cardioSheet(); },
+  callDrop() { delete checkin().call; save(); render(); },
+  equipSheet,
+  equipDone() { for (const [id, i] of Object.entries(S.equipInfo)) if (!(+i.max > 0) && !(i.note || '').trim()) delete S.equipInfo[id]; save(); closeSheet(); render(); },
+  liveAsk(el) { const e = S.active.exercises[el.dataset.ei], si = e.sets.map(s => s.done).lastIndexOf(true); if (si >= 0 && !e.live?.loading) askLive(e, si); },
+  liveDismiss(el) { const e = S.active.exercises[el.dataset.ei]; delete e.live; save(); paintLive(e); },
+  liveApply(el) {
+    const w = S.active, ei = +el.dataset.ei, e = w.exercises[ei], l = e.live; if (!l) return;
+    const put = (x, t, s) => { if (x.w) { s.w = fmt(Math.min(x.w, loadCap(exById(t.exId)))); } if (x.r) { s.t = x.r; s.r = ''; } };
+    for (const x of l.sets) { const s = e.sets[x.set - 1]; if (s && !s.done) put(x, e, s); }
+    for (const x of l.later) { const t = w.exercises.find((q, i) => i !== ei && norm(q.name) === norm(x.name)); if (t) t.sets.filter(s => !s.done).forEach(s => put(x, t, s)); }
+    l.applied = true; save(); render();
   },
   startDraft() { const d = S.draft; S.draft = null; startWorkout(d); },
   draftTpl() { S.templates.push(planToTpl(S.draft)); save(); render(); toast('Saved to templates'); },
@@ -490,6 +565,7 @@ const A = {
     const remaining = w.exercises.some(e => e.sets.some(x => !x.done));
     w.timer = remaining ? { end: Date.now() + ex.restSec * 1000, total: ex.restSec } : null;
     save(); render();
+    if (S.ai.live === 'auto' && offTarget(ex, s) && !ex.live?.loading) askLive(ex, si);
   },
   postTag(el) { const t = ui.post.post.tags, v = el.dataset.v, i = t.indexOf(v); i >= 0 ? t.splice(i, 1) : t.push(v); el.classList.toggle('on', i < 0); save(); },
   barSet(el) { const e = S.active.exercises[el.dataset.ei]; e.bar = el.dataset.v; S.barPref[e.exId] = e.bar; save(); render(); },
@@ -515,7 +591,7 @@ const A = {
   walkSave() {
     const c = ui.cardio, min = +c.min; if (!(min > 0)) return toast('How many minutes?');
     const end = c.date && c.date !== dayKey() ? new Date(c.date + 'T12:00').getTime() : Date.now();
-    addWorkout({ id: uid(), title: c.kind === 'run' ? 'Run' : c.kind === 'walk' ? 'Incline walk' : 'Cardio', source: 'cardio', start: end - min * 6e4, end, exercises: [], cardio: { kind: c.kind, min, dist: +c.dist || 0, incline: +c.incline || 0, speed: +c.speed || 0, hr: +c.hr || 0, cal: +c.cal || 0 } });
+    addWorkout({ id: uid(), title: c.kind === 'run' ? 'Run' : c.kind === 'row' ? 'Row' : c.kind === 'walk' ? 'Incline walk' : 'Cardio', source: 'cardio', start: end - min * 6e4, end, exercises: [], cardio: { kind: c.kind, min, dist: +c.dist || 0, incline: +c.incline || 0, speed: +c.speed || 0, hr: +c.hr || 0, cal: +c.cal || 0 } });
     save(); closeSheet(); render(); toast(`${c.kind === 'run' ? 'Run' : 'Cardio'} logged`);
   },
   // history
@@ -534,7 +610,7 @@ const A = {
   keyBorrow() { S.ai.key = nutritionKey(); save(); closeSheet(); render(); toast('Coach connected with your Nutrition key'); },
   keySave() { S.ai.key = S.ai.key.trim(); save(); closeSheet(); render(); toast(S.ai.key ? 'Coach connected' : 'No key saved'); },
   modelSort(el) { ui.modelSort = el.dataset.v; modelSheet(); },
-  modelPick(el) { S.ai.model = el.dataset.id; save(); closeSheet(); render(); toast('Coach is now ' + S.ai.model.split('/').pop()); },
+  modelPick(el) { const k = ui.modelFor || 'model'; S.ai[k] = el.dataset.id; save(); closeSheet(); render(); toast((k === 'liveModel' ? 'Set-by-set runs on ' : 'Coach is now ') + (el.dataset.id.split('/').pop() || 'the coach model')); },
   // data
   exportData() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(exportState())], { type: 'application/json' })); a.download = `hyper-backup-${dayKey()}.json`; a.click(); },
   resetAll() { if (confirm('Erase every workout, metric and setting on this device?') && confirm('Really? This cannot be undone.')) { replaceState(null); ui.tab = 'today'; ui.view = null; render(); } },
@@ -578,10 +654,10 @@ document.addEventListener('input', e => {
   setPath(el.dataset.bind, el.dataset.num ? (el.value === '' ? '' : +el.value) : el.value);
   saveSoon();
   showPlates(el);
-  if (el.dataset.render) render();
+  if (el.dataset.render === '1') render();
   if (el.id === 'msg') { el.style.height = 'auto'; el.style.height = Math.min(140, el.scrollHeight) + 'px'; }
 });
-document.addEventListener('change', e => { if (e.target.dataset.file) readFile(e.target); });
+document.addEventListener('change', e => { if (e.target.dataset.file) readFile(e.target); else if (e.target.dataset.render === 'blur') { save(); render(); } });
 document.addEventListener('keydown', e => {
   if (e.target.id === 'msg' && e.key === 'Enter' && !e.shiftKey && matchMedia('(pointer:fine)').matches) { e.preventDefault(); sendChat(ui.msg); }
   if (e.key === 'Enter' && e.target.matches?.('.set input')) e.target.blur();
@@ -590,6 +666,7 @@ document.addEventListener('focusin', e => { if (e.target.matches?.('.set input')
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); tick(); if (syncNutrition() && ui.tab === 'today' && !ui.view && !$('#sheet').classList.contains('on')) render(); } else save(); });
 window.addEventListener('pagehide', save);
 
+for (const e of S.active?.exercises || []) if (e.live?.loading) delete e.live; // a call that died with the page
 syncNutrition();
 initCharts();
 setInterval(tick, 500);

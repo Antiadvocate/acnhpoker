@@ -1,6 +1,6 @@
 // Offline training logic: what to train today, how much, and what load to chase.
 import { MUSCLES, MUSCLE_NAME, SESSION_TYPES } from './data.js';
-import { S, DAY, dayKey, fmt, allExercises, exById, isAvailable, muscleVolume, lastHit, targets, lastPerf, lifts, doneSets, capacity } from './store.js';
+import { S, DAY, dayKey, fmt, allExercises, exById, isAvailable, muscleVolume, lastHit, targets, lastPerf, lifts, doneSets, capacity, loadCap, plateStock } from './store.js';
 
 const BIG = new Set(MUSCLES.filter(m => m.big).map(m => m.id));
 
@@ -45,7 +45,7 @@ export function recommend(checkin) {
   return { kind: 'lift', focus, head: `${SESSION_TYPES[focus].name} day`, detail: behindTxt ? `Furthest behind this week: ${behindTxt} sets.` : 'Weekly volume is on target — maintain and add reps.' };
 }
 
-function increment(ex) {
+export function increment(ex) {
   const kg = S.profile.units === 'kg';
   if (ex.load === 'bb') return kg ? 2.5 : 5;
   if (ex.load === 'db') return +S.gear.dbStep || (kg ? 2 : 5);
@@ -94,13 +94,49 @@ export function progression(exId, repRange, n = 3) {
 export function makeExercise(exId, n, repRange, rir, restSec, note = '', weight = null) {
   const ex = exById(exId), p = progression(exId, repRange, n);
   const override = weight != null && weight !== '' && +weight !== +p.w;
-  const w = override ? weight : p.w;
+  const cap = loadCap(ex), capped = +(override ? weight : p.w) > cap;
+  const w = capped ? cap : override ? weight : p.w;
+  // At the equipment's ceiling the only way up is reps: one more than last time at that load.
+  const lp = capped ? lastPerf(exId) : null, atCap = lp ? lp.sets.filter(s => +s.w >= cap) : [];
+  const capReps = i => atCap.length ? Math.min(60, +(atCap[i] || atCap[atCap.length - 1]).r + 1) : '';
   return {
     exId, name: ex.name, repRange, rir, restSec, note,
-    hint: override && p.rx ? `${p.rx}. Coach set ${fmt(w)} ${S.profile.units} today.` : p.hint,
+    hint: capped ? `${p.rx ? p.rx + '. ' : ''}Your equipment tops out at ${fmt(cap)} ${S.profile.units} here, so the load stays put: add reps, slow the lowering, pause in the stretch.`
+      : override && p.rx ? `${p.rx}. Coach set ${fmt(w)} ${S.profile.units} today.` : p.hint,
     plan: { n, w: +w || 0, lo: repRange[0], hi: repRange[1], rir },
-    sets: Array.from({ length: n }, (_, i) => ({ w: w === '' ? '' : fmt(w), r: '', t: override ? '' : (p.reps[i] ?? ''), rir: null, done: false })),
+    sets: Array.from({ length: n }, (_, i) => ({ w: w === '' ? '' : fmt(w), r: '', t: capped ? capReps(i) : override ? '' : (p.reps[i] ?? ''), rir: null, done: false })),
   };
+}
+
+// Is a logged set far enough from its target that the rest of the lift should be re-aimed?
+export function offTarget(e, s) {
+  const r = +s.r, t = +s.t || 0, [lo, hi] = e.repRange;
+  return r < lo || r > hi + 1 || (t > 0 && Math.abs(r - t) >= 3) || (s.rir != null && Math.abs(s.rir - e.rir) >= 2);
+}
+
+// Offline set-by-set recalibration: from one logged set (load, reps, reps in the tank),
+// work out what the remaining sets of this lift should be. Same shape as the AI coach's answer.
+export function liveAdjust(e, si) {
+  const ex = exById(e.exId), s = e.sets[si], u = S.profile.units, [lo, hi] = e.repRange;
+  const r = +s.r, w = +s.w || 0, tank = s.rir ?? e.rir, fail = r + tank, inc = increment(ex), cap = loadCap(ex);
+  const rest = e.sets.map((x, k) => k).filter(k => !e.sets[k].done);
+  if (!rest.length) return { src: 'app', say: 'That was the last set of this lift. The next session is built from what you just did.', sets: [], later: [] };
+  if (!offTarget(e, s)) return { src: 'app', say: `On target${s.rir == null ? '' : ` with ${s.rir} in the tank`}. Same again.`, sets: [], later: [] };
+  const guess = s.rir == null ? ` (assuming about ${e.rir} left; tap RIR for a sharper call)` : '';
+  const aim = Math.max(lo, hi - 1); // aim near the top of the range; fatigue pulls later sets down
+  let nw = w;
+  if (w > 0 && inc > 0) {
+    const ideal = w * (1 + fail / 30) / (1 + (aim + e.rir) / 30);
+    nw = Math.min(cap, Math.max(inc, w + Math.round((ideal - w) / inc) * inc));
+  }
+  if (nw !== w) {
+    const reps = k => Math.max(lo, aim - k);
+    return { src: 'app', sets: rest.map((k, i) => ({ set: k + 1, w: nw, r: reps(i) })), later: [],
+      say: `${fmt(w)} × ${r} with ~${tank} left means ${fmt(w)} ${u} is ${nw > w ? 'too light' : 'too heavy'} for ${lo}–${hi}${guess}. Go to ${fmt(nw)} ${u} and aim for ${reps(0)}.` };
+  }
+  const base = Math.max(lo, fail - e.rir), stuck = base > hi;
+  return { src: 'app', sets: rest.map((k, i) => ({ set: k + 1, w: w || null, r: Math.max(lo, base - 1 - i) })), later: [],
+    say: `${fmt(w) || 'Bodyweight'} × ${r} with ~${tank} left${guess}. ${stuck ? (w >= cap ? `You're at this equipment's ceiling, so` : `No smaller load jump here, so`) + ` chase reps: ${Math.max(lo, base - 1)} next, and slow the lowering to make them count.` : `Hold the load and aim for ${Math.max(lo, base - 1)}.`}` };
 }
 
 export function estMinutes(exs) {
@@ -167,10 +203,14 @@ export function generateLocal(checkin) {
 
 // ---------- plates & warm-ups ----------
 export function plateCalc(total, bar = +S.gear.barWeight || 45) {
-  const plates = String(S.gear.plates).split(',').map(Number).filter(x => x > 0).sort((a, b) => b - a);
-  let side = (total - bar) / 2; const out = [];
+  const st = plateStock();
+  let side = (total - bar) / 2, out = [];
   if (side < 0) return { ok: false, out: [], left: 0, text: `Lighter than the ${bar} bar` };
-  for (const p of plates) while (side >= p - 1e-9) { out.push(p); side -= p; }
+  // Exact fit first (with limited pairs greedy can miss a combination that works), else the closest greedy load.
+  const fit = (left, i) => { if (left < 0.01) return []; if (i >= st.length) return null; for (let k = Math.min(st[i].n, Math.floor((left + 1e-9) / st[i].p)); k >= 0; k--) { const r = fit(left - k * st[i].p, i + 1); if (r) return [...Array(k).fill(st[i].p), ...r]; } return null; };
+  const exact = fit(side, 0);
+  if (exact) { out = exact; side = 0; }
+  else for (const { p, n } of st) for (let k = n; k > 0 && side >= p - 1e-9; k--) { out.push(p); side -= p; }
   return { ok: side < 0.01, out, left: side < 0.01 ? 0 : side * 2, text: out.length ? out.join(' · ') + ' per side' + (side >= 0.01 ? ` (+${fmt(side)} unloadable)` : '') : 'Empty bar' };
 }
 export function warmups(work, isBarbell) {

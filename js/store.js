@@ -18,7 +18,8 @@ function defaults() {
     equipment: Object.fromEntries(EQUIPMENT.map(e => [e.id, e.on])),
     gear: { barWeight: 45, ezWeight: 25, plates: '45,35,25,10,5,2.5', dbStep: 5 },
     barPref: {},          // exId → 'oly' | 'ez'
-    ai: { key: '', model: 'anthropic/claude-sonnet-5.5', tone: 'blunt' },
+    equipInfo: {},        // equipment id → { max, note }: load ceilings and quirks the coach must respect
+    ai: { key: '', model: 'anthropic/claude-sonnet-5.5', tone: 'blunt', instructions: '', live: 'button', liveModel: '' },
     today: null,          // today's check-in
     draft: null,          // generated-but-not-started workout
     active: null,         // workout in progress
@@ -78,6 +79,24 @@ export function addCustomExercise(ex) {
   const e = { id: 'c-' + slug(ex.name), name: ex.name.trim(), primary: ex.primary, secondary: ex.secondary || [], equip: ex.equip || [], kind: ex.kind || 'i', pattern: 'c-' + slug(ex.name), load: ex.load || 'machine', custom: true };
   S.customExercises.push(e);
   return e;
+}
+
+// ---------- equipment limits ----------
+// Plates per side: "45x2, 25, 10" → two pairs of 45s, and as many 25s and 10s as needed.
+export function plateStock() {
+  return String(S.gear.plates).split(',').map(t => { const m = /^\s*([\d.]+)\s*(?:[x×*]\s*(\d+))?\s*$/i.exec(t); return m ? { p: +m[1], n: m[2] ? +m[2] : Infinity } : null; })
+    .filter(x => x && x.p > 0).sort((a, b) => b.p - a.p);
+}
+export function maxBarLoad(bar = +S.gear.barWeight || 45) {
+  const st = plateStock();
+  return st.length && st.every(x => isFinite(x.n)) ? bar + 2 * st.reduce((a, x) => a + x.p * x.n, 0) : Infinity;
+}
+// Heaviest load this exercise can physically be set to with this gym, or Infinity.
+export function loadCap(ex) {
+  let cap = Infinity;
+  for (const id of ex.equip || []) { const m = +S.equipInfo[id]?.max; if (m > 0) cap = Math.min(cap, m); }
+  if (ex.load === 'bb') cap = Math.min(cap, maxBarLoad(S.barPref[ex.id] === 'ez' ? (+S.gear.ezWeight || 0) : (+S.gear.barWeight || 45)));
+  return cap;
 }
 
 // ---------- workout analytics ----------
