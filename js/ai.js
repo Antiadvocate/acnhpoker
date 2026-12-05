@@ -1,6 +1,6 @@
 // OpenRouter: model list, streaming chat, and the coach's view of your data.
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, guessMuscle, guessLoad } from './data.js';
-import { S, DAY, dayKey, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, targets, exerciseSeries, trainedExercises, latestWeight, capacity, lastPerf, loadCap, plateStock, maxBarLoad } from './store.js';
+import { S, DAY, dayKey, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, targets, exerciseSeries, trainedExercises, latestWeight, capacity, lastPerf, loadCap, plateStock, maxBarLoad, sideGaps } from './store.js';
 import { makeExercise, estMinutes, needMap, increment } from './engine.js';
 import { nutritionView } from './nutrition.js';
 
@@ -26,15 +26,19 @@ function spent(kind, usage) {
   s.usd += +usage.cost; s.n++; s.last = +usage.cost;
 }
 
-export async function chat(messages, { onToken, json = false, signal, model, kind = 'chat' } = {}) {
+const mustThink = new Set(); // models that refuse to run with reasoning switched off
+export async function chat(messages, { onToken, json = false, signal, model, kind = 'chat', quick = false } = {}) {
   if (!S.ai.key) throw new Error('Add your OpenRouter API key in You → Coach.');
   const body = { model: model || S.ai.model, messages, stream: !!onToken, usage: { include: true } };
   if (json) body.response_format = { type: 'json_object' };
-  let r = await fetch(`${API}/chat/completions`, { method: 'POST', headers: headers(), body: JSON.stringify(body), signal });
-  if (!r.ok && json && r.status === 400) { // model without JSON mode: retry plain
-    delete body.response_format;
-    r = await fetch(`${API}/chat/completions`, { method: 'POST', headers: headers(), body: JSON.stringify(body), signal });
-  }
+  // quick: between-sets calls. Extended thinking made these 10-50 s on real models for no better answer,
+  // so switch it off, or down to low for models that cannot switch it off.
+  if (quick) body.reasoning = { effort: mustThink.has(body.model) ? 'low' : 'none' };
+  const post = () => fetch(`${API}/chat/completions`, { method: 'POST', headers: headers(), body: JSON.stringify(body), signal });
+  let r = await post();
+  if (!r.ok && r.status === 400 && body.reasoning?.effort === 'none') { mustThink.add(body.model); body.reasoning.effort = 'low'; r = await post(); }
+  if (!r.ok && r.status === 400 && body.reasoning) { delete body.reasoning; r = await post(); }
+  if (!r.ok && json && r.status === 400) { delete body.response_format; r = await post(); } // model without JSON mode: retry plain
   if (!r.ok) {
     let msg = `OpenRouter error ${r.status}`;
     try { msg = (await r.json()).error?.message || msg; } catch { /* keep default */ }
@@ -72,7 +76,8 @@ export async function chat(messages, { onToken, json = false, signal, model, kin
 }
 
 // ---------- context ----------
-const setsTxt = ex => doneSets(ex).map(s => `${fmt(s.w) || 'BW'}x${s.r}${s.rir != null ? `@${s.rir}` : ''}`).join(',');
+const sides = s => +s.rl > 0 || +s.rr > 0 ? `(L${s.rl || '?'}/R${s.rr || '?'})` : '';
+const setsTxt = ex => doneSets(ex).map(s => `${fmt(s.w) || 'BW'}x${s.r}${sides(s)}${s.rir != null ? `@${s.rir}` : ''}`).join(',');
 
 // Equipment with the athlete's own limits and quirks attached; shared by every prompt.
 export function equipmentTxt() {
@@ -108,7 +113,7 @@ export function buildContext(checkin) {
     for (const w of ws) {
       const st = workoutStats(w), day = new Date(w.start).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
       if (w.cardio) { const c = w.cardio; L.push(`- ${day}: ${w.title} (cardio) — ${fmt(c.min)} min${c.dist ? `, ${c.dist} mi` : ''}${c.incline ? `, incline ${c.incline}%` : ''}${c.speed ? `, ${c.speed} mph` : ''}${c.hr ? `, avg HR ${c.hr}` : ''}${c.cal ? `, ${c.cal} active kcal` : ''}`); continue; }
-      L.push(`- ${day}: ${w.title} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${e.name}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''} ${setsTxt(e)}${e.comment ? ` {athlete note: ${e.comment}}` : ''}`).join('; ')}${w.post && (w.post.effort || w.post.tags?.length || w.post.notes) ? ` || POST-SESSION: ${[w.post.effort && `felt ${({ easy: 'too easy', right: 'about right', hard: 'hard', crushed: 'crushed' })[w.post.effort]}`, w.post.tags?.length && `conditions: ${w.post.tags.join(', ')}`, w.post.notes && `notes: "${w.post.notes.slice(0, 600)}"`].filter(Boolean).join('; ')}` : ''}`);
+      L.push(`- ${day}: ${w.title} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${e.name}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''} ${setsTxt(e)}${e.comment ? ` {athlete note: ${e.comment}}` : ''}${e.coached?.length ? ` {targets changed mid-session by the coach: ${e.coached.map(c => `after set ${c.si + 1}: ${c.say}`).join(' / ')}}` : ''}`).join('; ')}${w.post && (w.post.effort || w.post.tags?.length || w.post.notes) ? ` || POST-SESSION: ${[w.post.effort && `felt ${({ easy: 'too easy', right: 'about right', hard: 'hard', crushed: 'crushed' })[w.post.effort]}`, w.post.tags?.length && `conditions: ${w.post.tags.join(', ')}`, w.post.notes && `notes: "${w.post.notes.slice(0, 600)}"`].filter(Boolean).join('; ')}` : ''}`);
     }
   } else L.push('RECENT SESSIONS: none logged yet.');
   const top = trainedExercises().slice(0, 8).map(({ ex }) => {
@@ -117,6 +122,8 @@ export function buildContext(checkin) {
     return `${ex.name} e1RM ${recent[0].v}→${recent[recent.length - 1].v} over ${recent.length} sessions`;
   }).filter(Boolean);
   if (top.length) L.push(`STRENGTH TRENDS: ${top.join('; ')}`);
+  const sg = sideGaps();
+  if (sg.length) L.push(`LEFT vs RIGHT (lifts logged per side, shown above as (Lx/Ry); the counted reps are the lower side; average reps per set recently): ${sg.map(g => `${g.name} L ${g.l} / R ${g.r} over ${g.n} sets`).join('; ')}. Let the weaker side set the load and rep target, start with it, and never add volume to the stronger side to match.`);
   const body = S.body.slice(-30);
   if (body.length > 1) L.push(`BODYWEIGHT: ${body[0].weight}→${body[body.length - 1].weight} ${u} (${body[0].date} to ${body[body.length - 1].date})`);
   const sl = S.sleepLog.filter(x => x.date >= dayKey(now - 7 * DAY));
@@ -237,7 +244,7 @@ export async function writePlaybook() {
 // Deliberately a small prompt (no history dump) so it is fast and cheap enough to use every set.
 export async function liveCoach(w, ei, si) {
   const e = w.exercises[ei], ex = exById(e.exId), s = e.sets[si], u = S.profile.units, p = S.profile, lp = lastPerf(e.exId), cap = loadCap(ex), inc = increment(ex);
-  const st = x => `${fmt(x.w) || 'BW'}x${x.r}${x.rir != null ? `@${x.rir}` : ''}`;
+  const st = x => `${fmt(x.w) || 'BW'}x${x.r}${sides(x)}${x.rir != null ? `@${x.rir}` : ''}`;
   const row = (x, i) => {
     const todo = x.sets.map((q, k) => ({ q, k })).filter(o => !o.q.done), c = loadCap(exById(x.exId));
     return `${i + 1}. ${x.name} [Rx ${x.plan ? `${x.plan.n}x${x.plan.w ? x.plan.w + 'x' : ''}${x.plan.lo}-${x.plan.hi}` : `${x.sets.length}x${x.repRange[0]}-${x.repRange[1]}`} @RIR ${x.rir}, rest ${x.restSec}s${isFinite(c) ? `, max load ${fmt(c)}` : ''}] done: ${x.sets.filter(q => q.done).map(st).join(', ') || 'none'}; remaining: ${todo.map(o => `set ${o.k + 1} ${fmt(o.q.w) || '?'}x${o.q.t || x.repRange.join('-')}`).join(', ') || 'none'}`;
@@ -248,7 +255,7 @@ export async function liveCoach(w, ei, si) {
     playbook() && `COACHING PLAYBOOK FOR THIS ATHLETE'S BODY (follow it):\n${playbook()}`,
     `EQUIPMENT (bracketed limits are hard constraints): ${equipmentTxt()}`,
     w.checkin && `CHECK-IN: energy ${w.checkin.energy}/5, sleep ${w.checkin.sleep ?? '?'} h${(w.checkin.note || '').trim() ? `, note: "${w.checkin.note.trim().slice(0, 300)}"` : ''}. ${Math.round((Date.now() - w.start) / 6e4)} min into a session planned for ~${w.planned?.est || w.checkin.time || '?'} min.`,
-    `SESSION "${w.title}" (weight x reps @RIR as logged; RIR = reps left in the tank, absent = not reported):`,
+    `SESSION "${w.title}" (weight x reps @RIR as logged; RIR = reps left in the tank, absent = not reported; (Lx/Ry) = reps per side, the lower side is the counted number):`,
     ...w.exercises.map(row),
     lp && `LAST TIME on ${e.name} (${new Date(lp.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}): ${lp.sets.map(st).join(', ')}`,
     exNote(e.exId) && `ATHLETE'S STANDING NOTE ON THIS LIFT: ${exNote(e.exId)}`,
@@ -262,7 +269,7 @@ export async function liveCoach(w, ei, si) {
       { role: 'system', content: `You are the coach inside a hypertrophy app, talking to the athlete in the rest between sets. Read the set they just logged against its target and re-aim the rest of the session. Reps in the tank are the signal: far more reps or more in the tank than targeted means the load is too light, so raise it enough that the next set lands in the rep range at the target RIR (estimate from reps-to-failure, do not creep up by one step when they are 15 reps over); short of the range or grinding means lower it or cut the rep target. Expect about one rep lost per set to fatigue. If the load cannot go up (equipment max, no smaller step), raise reps, slow the lowering or add a pause instead. If the set was on target, say so and change nothing. Only loads that can actually be set: multiples of the load step, never above a max. If this set changes what you expect on later lifts for the same muscles, adjust those too; otherwise leave them alone. ${TONE[S.ai.tone] || TONE.blunt}
 Reply with ONLY this JSON: {"say": string (max 2 short sentences to the athlete, with the numbers), "sets": [{"set": integer (set number of a REMAINING set of this lift), "weight": number|null, "reps": integer}], "later": [{"name": string (exact name of a later lift in this session), "weight": number|null, "reps": integer|null}]}` },
       { role: 'user', content: L.join('\n') },
-    ], { json: true, model: S.ai.liveModel || S.ai.model, signal: ctl.signal, kind: 'live' });
+    ], { json: true, model: S.ai.liveModel || S.ai.model, signal: ctl.signal, kind: 'live', quick: true });
   } catch (err) { throw new Error(err.name === 'AbortError' ? 'The coach took too long.' : err.message); } finally { clearTimeout(t); }
   const j = extractJSON(text);
   if (!j || !j.say) throw new Error('The coach sent back nothing usable.');

@@ -34,6 +34,7 @@ function defaults() {
     sleepLog: [],         // {date, hours}
     chat: [],
     nutrition: null,      // summary pulled from the Nutrition app
+    lastBackup: 0, backupSnooze: 0,
   };
 }
 
@@ -176,6 +177,18 @@ export function trainedExercises() {
 }
 
 // How the athlete's real sessions compare with what was prescribed (last 6 planned sessions).
+// Left vs right on lifts logged per side: average reps per set over recent sessions.
+export function sideGaps(n = 6) {
+  const out = [];
+  for (const id of Object.keys(S.exInfo)) {
+    const sets = lifts().filter(w => w.exercises.some(e => e.exId === id)).slice(-n).flatMap(w => w.exercises.filter(e => e.exId === id).flatMap(e => doneSets(e).filter(s => +s.rl > 0 && +s.rr > 0)));
+    if (sets.length < 2) continue;
+    const avg = k => Math.round(sets.reduce((a, s) => a + +s[k], 0) / sets.length * 10) / 10;
+    out.push({ id, name: exById(id).name, l: avg('rl'), r: avg('rr'), n: sets.length });
+  }
+  return out;
+}
+
 export function capacity() {
   const ws = lifts().filter(w => w.planned && w.planned.sets > 0).slice(-6);
   if (!ws.length) return null;

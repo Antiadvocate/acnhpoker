@@ -1,5 +1,5 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
-import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad } from './store.js';
+import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps } from './store.js';
 import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups, progression, liveAdjust, offTarget } from './engine.js';
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
@@ -152,6 +152,7 @@ function vToday() {
   </section>
   ${d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${estMinutes(d.exercises)} min · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${planRows(d.exercises)}
     <button class="btn primary big" data-a="startDraft">Start workout</button><div class="row"><button class="btn ghost" data-a="draftTpl">Save as template</button><button class="btn ghost" data-a="draftDrop">Discard</button></div></section>` : ''}
+  ${S.workouts.length >= 5 && Date.now() - Math.max(S.lastBackup || 0, S.backupSnooze || 0) > 21 * DAY ? `<section class="card"><h2>Back up your log</h2><p class="muted small">${S.workouts.length} sessions live only in this browser${S.lastBackup ? `, last saved ${dateLabel(S.lastBackup)}` : ' and have never been saved out'}. Clearing site data or a phone restore would take them.</p><div class="row"><button class="btn primary" data-a="exportData">Save a backup file</button><button class="btn ghost" data-a="backupLater">Later</button></div></section>` : ''}
   ${nutritionCard()}
   <section class="card"><div class="head"><h2>Templates</h2><button class="link" data-a="tplNew">+ New</button></div>
     ${S.templates.length ? `<div class="list">${S.templates.map(t => `<button class="item" data-a="tplOpen" data-id="${t.id}"><div><b>${esc(t.name)}</b><span class="muted small">${t.exercises.map(e => esc(exById(e.exId).name)).join(', ')}</span></div><span class="chev">›</span></button>`).join('')}</div>` : '<p class="muted small">No templates. Build one, or ask the coach to.</p>'}
@@ -210,9 +211,10 @@ function vWorkout() {
     <div class="sets"><div class="set hd"><span>Set</span><span>Last</span><span>${ex.load === 'bw' ? '+' + U() : U()}</span><span>Reps</span><span>RIR</span><span></span></div>
     ${e.sets.map((s, si) => {
       const pv = lp?.sets[si];
-      return `<div class="set ${s.done ? 'done' : ''}"><span class="n">${si + 1}</span><span class="prev">${pv ? `${fmt(pv.w) || 'BW'}×${pv.r}` : '—'}</span>
+      return `<div class="set ${s.done ? 'done' : ''}"><span class="n">${si + 1}</span><span class="prev">${pv ? `${fmt(pv.w) || 'BW'}×${+pv.rl > 0 && +pv.rr > 0 ? `${pv.rl}/${pv.rr}` : pv.r}` : '—'}</span>
       <input inputmode="decimal" data-bind="active.exercises.${ei}.sets.${si}.w" value="${esc(s.w)}" placeholder="${ex.load === 'bw' ? 'BW' : (pv ? fmt(pv.w) : '')}" aria-label="Weight">
-      <input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.r" value="${esc(s.r)}" placeholder="${s.t || (pv ? pv.r : e.repRange[0] + '–' + e.repRange[1])}" aria-label="Reps">
+      ${S.exInfo[e.exId]?.sides ? `<span class="lr"><input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.rl" value="${esc(s.rl ?? '')}" placeholder="L${s.t ? ' ' + s.t : ''}" aria-label="Left reps"><input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.rr" value="${esc(s.rr ?? '')}" placeholder="R${s.t ? ' ' + s.t : ''}" aria-label="Right reps"></span>`
+      : `<input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.r" value="${esc(s.r)}" placeholder="${s.t || (pv ? pv.r : e.repRange[0] + '–' + e.repRange[1])}" aria-label="Reps">`}
       <button class="rir" data-a="rir" data-ei="${ei}" data-si="${si}">${s.rir == null ? '–' : s.rir}</button>
       <button class="tick" data-a="done" data-ei="${ei}" data-si="${si}" aria-label="Complete set">✓</button></div>`;
     }).join('')}</div>
@@ -251,6 +253,7 @@ function vProgress() {
   <section class="card"><h2>Weekly sets per muscle</h2><p class="muted small">Last 7 days against your target. Secondary work counts half. The tick is the target.</p>
     <div class="bars">${MUSCLES.map(m => { const v = vol[m.id] || 0, t = T[m.id]; return `<div class="bar ${v >= t ? 'hit' : ''}" title="${m.name}: ${fmt(v)} of ${t} sets"><span class="bl">${m.name}</span><div class="bt"><i style="width:${Math.min(100, v / max * 100)}%"></i><u style="left:${t / max * 100}%"></u></div><span class="bv">${fmt(v)}<small>/${t}</small></span></div>`; }).join('')}</div></section>
   <section class="card"><h2>Strength trend</h2>${tr.length ? `<select data-bind="ui.trendEx" data-render="1">${tr.map(t => `<option value="${t.ex.id}" ${t.ex.id === ui.trendEx ? 'selected' : ''}>${esc(t.ex.name)} (${t.n})</option>`).join('')}</select><p class="muted small">Estimated 1-rep max per session, ${U()}. For hypertrophy the line just needs to drift up.</p>${lineChart(series, { unit: U(), label: 'Estimated 1RM' })}` : '<div class="empty small">Log a few sessions and your lifts chart here.</div>'}</section>
+  ${sideGaps().length ? `<section class="card"><h2>Left vs right</h2><p class="muted small">Average reps per set on lifts you log per side, last 6 sessions each.</p><div class="list">${sideGaps().map(g => `<div class="item"><div><b>${esc(g.name)}</b><span class="muted small">${g.n} sets</span></div><span>L ${fmt(g.l)} · R ${fmt(g.r)}</span></div>`).join('')}</div></section>` : ''}
   <section class="card"><h2>Bodyweight</h2><div class="inline"><input inputmode="decimal" id="bwIn" placeholder="${latestWeight() ?? 'Today'} ${U()}"><button class="btn" data-a="logWeight">Log</button></div>${lineChart(bw, { unit: U(), label: 'Bodyweight' })}
     <div class="inline" style="margin-top:12px"><input inputmode="decimal" id="slIn" placeholder="Last night's sleep (h)"><button class="btn" data-a="logSleep">Log</button></div></section>
   <button class="btn primary wide" data-a="ask" data-q="Review my last two weeks: volume per muscle vs target, strength trends, adherence, sleep and bodyweight. Tell me the two or three things I should change, with numbers.">Ask the coach what to change</button>`;
@@ -307,7 +310,7 @@ function vYou() {
       <button class="btn wide" data-a="bookWrite" ${ui.booking ? 'disabled' : ''}>${ui.booking ? '<span class="spin"></span> Reading your whole log…' : S.ai.playbook.trim() ? 'Revise it from my log' : 'Write it from my log'}</button>
       <span class="muted small">This rides along in every coach call, so a cheaper day-to-day model follows rules a stronger one worked out.${S.ai.playbookAt ? ` Last written ${new Date(S.ai.playbookAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}. Worth revising every few weeks.` : ''}</span></div>
     <div class="field"><span>Model that writes the playbook</span><button class="item boxed" data-a="modelSheet" data-for="bookModel"><div><b>${esc(S.ai.bookModel || 'Same as the coach')}</b><span class="muted small">Runs rarely, so this is where the expensive model earns its price</span></div><span class="chev">›</span></button></div>
-    <div class="field"><span>Model for set-by-set</span><button class="item boxed" data-a="modelSheet" data-for="liveModel"><div><b>${esc(S.ai.liveModel || 'Same as the coach')}</b><span class="muted small">It runs often, so a fast, cheap model here saves tokens</span></div><span class="chev">›</span></button></div>
+    <div class="field"><span>Model for set-by-set</span><button class="item boxed" data-a="modelSheet" data-for="liveModel"><div><b>${esc(S.ai.liveModel || 'Same as the coach')}</b><span class="muted small">It runs often, so a fast, cheap model here saves tokens. These calls run with the model's extended thinking off or low, which is what keeps them to a few seconds.</span></div><span class="chev">›</span></button></div>
     ${spendTxt()}
   </section>
   ${(() => { const out = Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid); return out.length ? `<section class="card"><h2>Lifts you've ruled out</h2><p class="muted small">Neither the builder nor the coach will program these.</p><div class="list">${out.map(id => `<div class="item"><div><b>${esc(exById(id).name)}</b>${S.exInfo[id].note ? `<span class="muted small">${esc(S.exInfo[id].note)}</span>` : ''}</div><button class="link" data-a="exAllow" data-id="${esc(id)}">Allow</button></div>`).join('')}</div></section>` : ''; })()}
@@ -413,7 +416,7 @@ function historySheet(id) {
   const st = workoutStats(w);
   openSheet(`<div class="eyebrow">${dateLabel(w.start)} · ${new Date(w.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div><h2>${esc(w.title)}</h2>
   ${w.cardio ? `<p>${cardioTxt(w.cardio)}</p>` : `<p class="muted small">${st.minutes} min · ${st.sets} sets · ${Math.round(st.volume).toLocaleString()} ${U()}${w.checkin?.energy ? ` · energy ${w.checkin.energy}/5` : ''}</p>
-  ${w.exercises.map(e => `<div class="hx"><b>${esc(e.name)}</b>${e.comment ? `<span class="note">${esc(e.comment)}</span>` : ''}${e.plan ? `<span class="muted small">Asked for ${e.plan.n} × ${e.plan.w ? fmt(e.plan.w) + ' × ' : ''}${e.plan.lo}–${e.plan.hi} · ${verdict(e)}</span>` : ''}${e.sets.map((s, i) => `<div class="hs"><span class="muted">${i + 1}</span><span>${fmt(s.w) || 'BW'} × ${s.r}${s.rir != null ? ` <small class="muted">RIR ${s.rir}</small>` : ''}</span><span class="muted small">${+s.w ? 'e1RM ' + Math.round(e1rm(s.w, s.r)) : ''}</span></div>`).join('')}</div>`).join('')}
+  ${w.exercises.map(e => `<div class="hx"><b>${esc(e.name)}</b>${e.comment ? `<span class="note">${esc(e.comment)}</span>` : ''}${e.plan ? `<span class="muted small">Asked for ${e.plan.n} × ${e.plan.w ? fmt(e.plan.w) + ' × ' : ''}${e.plan.lo}–${e.plan.hi} · ${verdict(e)}</span>` : ''}${e.sets.map((s, i) => `<div class="hs"><span class="muted">${i + 1}</span><span>${fmt(s.w) || 'BW'} × ${s.r}${+s.rl > 0 && +s.rr > 0 ? ` <small class="muted">L ${s.rl} · R ${s.rr}</small>` : ''}${s.rir != null ? ` <small class="muted">RIR ${s.rir}</small>` : ''}</span><span class="muted small">${+s.w ? 'e1RM ' + Math.round(e1rm(s.w, s.r)) : ''}</span></div>`).join('')}</div>`).join('')}
   ${postForm(w)}
   <div class="row"><button class="btn" data-a="histRepeat" data-id="${w.id}">Do it again</button><button class="btn" data-a="histTpl" data-id="${w.id}">Save as template</button></div>`}
   <button class="btn ghost wide danger" data-a="histDel" data-id="${w.id}">Delete session</button>`);
@@ -453,6 +456,7 @@ function exMenuSheet(ei) {
   openSheet(`<div class="eyebrow">${MUSCLE_NAME[ex.primary]}${ex.secondary.length ? ' · ' + ex.secondary.map(m => MUSCLE_NAME[m]).join(', ') : ''}</div><h2>${esc(e.name)}</h2>
     ${wu.length ? `<div class="trow"><b>Warm-up ramp</b>${wu.map(s => `<span class="muted">${fmt(s.w)} × ${s.r}${bb ? ` — ${esc(plateCalc(s.w, barW).text)}` : ''}</span>`).join('')}</div>` : ''}
   <div class="field"><span>Rest between sets</span>${chips(`active.exercises.${ei}.restSec`, [[45, '0:45'], [60, '1:00'], [90, '1:30'], [120, '2:00'], [150, '2:30'], [180, '3:00']], e.restSec)}</div>
+  <button class="check ${S.exInfo[e.exId].sides ? 'on' : ''}" data-a="exSides" data-ei="${ei}"><i></i>Log left and right reps separately</button>
   <label class="field"><span>Standing note for this lift</span><textarea rows="2" data-bind="exInfo.${e.exId}.note" placeholder="Stays with the lift every session and the coach reads it: seat on 4, left side first, stop at parallel, bothers my elbow past 20 reps…">${esc(S.exInfo[e.exId].note)}</textarea></label>
   ${ser.length > 1 ? `<div class="field"><span>Estimated 1RM, ${U()}</span>${lineChart(ser, { unit: U(), label: 'Estimated 1RM' })}</div>` : ''}
   <div class="row"><button class="btn" data-a="pickOpen" data-mode="swap" data-ei="${ei}">Swap</button><button class="btn" data-a="exMove" data-ei="${ei}" data-d="-1">Move up</button><button class="btn" data-a="exMove" data-ei="${ei}" data-d="1">Move down</button></div>
@@ -539,16 +543,18 @@ const A = {
   },
   spendReset() { S.ai.spend = {}; save(); render(); },
   exAvoid(el) { const ei = +el.dataset.ei, id = S.active.exercises[ei].exId; S.exInfo[id] = { ...S.exInfo[id], avoid: true }; S.active.exercises.splice(ei, 1); save(); closeSheet(); render(); toast('Ruled out. Undo it under You.'); },
+  exSides(el) { const ei = +el.dataset.ei, i = S.exInfo[S.active.exercises[ei].exId]; i.sides = !i.sides; save(); exMenuSheet(ei); },
+  backupLater() { S.backupSnooze = Date.now(); save(); render(); },
   exAllow(el) { if (S.exInfo[el.dataset.id]) S.exInfo[el.dataset.id].avoid = false; save(); render(); },
   equipDone() { for (const [id, i] of Object.entries(S.equipInfo)) if (!(+i.max > 0) && !(i.note || '').trim()) delete S.equipInfo[id]; save(); closeSheet(); render(); },
   liveAsk(el) { const e = S.active.exercises[el.dataset.ei], si = e.sets.map(s => s.done).lastIndexOf(true); if (si >= 0 && !e.live?.loading) askLive(e, si); },
   liveDismiss(el) { const e = S.active.exercises[el.dataset.ei]; delete e.live; save(); paintLive(e); },
   liveApply(el) {
     const w = S.active, ei = +el.dataset.ei, e = w.exercises[ei], l = e.live; if (!l) return;
-    const put = (x, t, s) => { if (x.w) { s.w = fmt(Math.min(x.w, loadCap(exById(t.exId)))); } if (x.r) { s.t = x.r; s.r = ''; } };
+    const put = (x, t, s) => { if (x.w) { s.w = fmt(Math.min(x.w, loadCap(exById(t.exId)))); } if (x.r) { s.t = x.r; s.r = ''; delete s.rl; delete s.rr; } };
     for (const x of l.sets) { const s = e.sets[x.set - 1]; if (s && !s.done) put(x, e, s); }
     for (const x of l.later) { const t = w.exercises.find((q, i) => i !== ei && norm(q.name) === norm(x.name)); if (t) t.sets.filter(s => !s.done).forEach(s => put(x, t, s)); }
-    l.applied = true; save(); render();
+    l.applied = true; (e.coached = e.coached || []).push({ si: l.si, say: String(l.say).slice(0, 200) }); save(); render();
   },
   startDraft() { const d = S.draft; S.draft = null; startWorkout(d); },
   draftTpl() { S.templates.push(planToTpl(S.draft)); save(); render(); toast('Saved to templates'); },
@@ -605,7 +611,7 @@ const A = {
   cancelWorkout() { if (!confirm('Discard this workout? Nothing from it will be saved.')) return; S.active = null; ui.view = null; save(); render(); },
   finish() {
     const w = S.active, undone = w.exercises.reduce((a, e) => a + e.sets.filter(s => !s.done).length, 0);
-    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, sets: e.sets.filter(s => s.done && +s.r > 0).map(({ w, r, rir }) => ({ w, r, rir, done: true })) })).filter(e => e.sets.length);
+    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(({ w, r, rir, rl, rr }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}) })) })).filter(e => e.sets.length);
     if (!exs.length) { if (confirm('Nothing logged. Discard this workout?')) { S.active = null; ui.view = null; save(); render(); } return; }
     if (undone && !confirm(`${undone} set${undone > 1 ? 's' : ''} not checked off. Finish anyway?`)) return;
     const prs = exs.map(e => { const from = bestE1rm(e.exId), to = Math.max(...e.sets.map(s => e1rm(s.w, s.r))); return from > 0 && to > from + 0.01 ? { name: e.name, from: Math.round(from), to: Math.round(to) } : null; }).filter(Boolean);
@@ -638,7 +644,7 @@ const A = {
   modelSort(el) { ui.modelSort = el.dataset.v; modelSheet(); },
   modelPick(el) { const k = ui.modelFor || 'model'; S.ai[k] = el.dataset.id; save(); closeSheet(); render(); toast(({ liveModel: 'Set-by-set runs on ', bookModel: 'Playbook is written by ' }[k] || 'Coach is now ') + (el.dataset.id.split('/').pop() || 'the coach model')); },
   // data
-  exportData() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(exportState())], { type: 'application/json' })); a.download = `hyper-backup-${dayKey()}.json`; a.click(); },
+  exportData() { S.lastBackup = Date.now(); save(); if (ui.tab === 'today') render(); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(exportState())], { type: 'application/json' })); a.download = `hyper-backup-${dayKey()}.json`; a.click(); },
   resetAll() { if (confirm('Erase every workout, metric and setting on this device?') && confirm('Really? This cannot be undone.')) { replaceState(null); ui.tab = 'today'; ui.view = null; render(); } },
 };
 
@@ -678,6 +684,8 @@ document.addEventListener('input', e => {
   if (el.dataset.filter) { const q = el.value.toLowerCase().trim(); el.closest('.panel').querySelectorAll(el.dataset.filter).forEach(r => { r.hidden = !!q && !r.dataset.s.includes(q); }); el.closest('.panel').querySelectorAll('.pk-h').forEach(h => { h.hidden = !!q; }); return; }
   if (!el.dataset.bind) return;
   setPath(el.dataset.bind, el.dataset.num ? (el.value === '' ? '' : +el.value) : el.value);
+  const lr = /^(active\.exercises\.\d+\.sets\.\d+)\.r[lr]$/.exec(el.dataset.bind); // per-side reps: the weaker side is the set's count
+  if (lr) { const s = getPath(lr[1]), v = [+s.rl, +s.rr].filter(x => x > 0); s.r = v.length ? String(Math.min(...v)) : ''; }
   saveSoon();
   showPlates(el);
   if (el.dataset.render === '1') render();
@@ -693,6 +701,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 window.addEventListener('pagehide', save);
 
 for (const e of S.active?.exercises || []) if (e.live?.loading) delete e.live; // a call that died with the page
+navigator.storage?.persist?.().catch(() => {}); // ask the browser not to evict the log
 syncNutrition();
 initCharts();
 setInterval(tick, 500);

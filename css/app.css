@@ -143,6 +143,7 @@ input.title { background: transparent; font-size: 26px; font-weight: 750; letter
 .vs { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14.5px; padding: 4px 0; } .vs small { display: block; }
 
 .cmt { font-size: 14px; padding: 9px 12px; background: transparent; border: 1px dashed var(--line); color: var(--muted); } .cmt:focus { color: var(--text); border-style: solid; }
+.set .lr { display: flex; gap: 3px; min-width: 0; } .set .lr input { min-width: 0; width: 50%; padding: 11px 1px; font-size: 15px; } .set .lr input::placeholder { font-size: 12px; }
 .live { background: var(--accent-soft); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; } .live p { margin: 0; font-size: 14.5px; } .live:empty { display: none; }
 .trow textarea { background: var(--card); } .trow .chip { background: var(--card); } .trow .chip.on { background: var(--accent); }
 
