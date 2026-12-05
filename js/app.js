@@ -329,7 +329,7 @@ function vYou() {
       <label class="item"><div><b>Restore backup</b><span class="muted small">Replaces what's on this device</span></div><span class="chev">›</span><input type="file" accept=".json,application/json" data-file="backup" hidden></label>
       <button class="item danger" data-a="resetAll"><div><b>Erase everything</b></div><span class="chev">›</span></button>
     </div>
-    <p class="muted small">${S.workouts.length} sessions · ${S.body.length} weigh-ins · ${S.sleepLog.length} nights of sleep on this device. Live Withings sync needs a server to hold their OAuth secret, which a static Pages site can't do — hence the file import.</p>
+    <p class="muted small">${S.workouts.length} sessions · ${S.body.length} weigh-ins · ${S.sleepLog.length} nights of sleep on this device${ui.ver ? ` · app version ${esc(ui.ver)}` : ''}. Live Withings sync needs a server to hold their OAuth secret, which a static Pages site can't do — hence the file import.</p>
   </section>`;
 }
 
@@ -706,4 +706,23 @@ syncNutrition();
 initCharts();
 setInterval(tick, 500);
 render();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(() => {});
+
+// ================= self-update =================
+// A home-screen web app is rarely relaunched: iOS just resumes the page it already has in memory, so a new
+// release never loads by itself. Each time the app comes to the foreground, ask for a newer service worker;
+// when one takes over, reload at the first moment that cannot interrupt anything.
+let stale = false;
+const idle = () => !ui.busy && !ui.building && !ui.calling && !ui.booking && !ui.reading && !$('#sheet').classList.contains('on') && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') && !S.active?.exercises.some(e => e.live?.loading);
+function maybeReload() { if (stale && idle()) { stale = false; save(); location.reload(); } }
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  const sw = navigator.serviceWorker; let controlled = !!sw.controller;
+  sw.register('./sw.js', { updateViaCache: 'none' }).then(reg => {
+    const check = () => reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+    setInterval(check, 30 * 60e3);
+  }).catch(() => {});
+  sw.addEventListener('controllerchange', () => { if (!controlled) { controlled = true; return; } stale = true; maybeReload(); });
+  setInterval(maybeReload, 2000);
+}
+const readVer = () => window.caches?.keys().then(ks => { const v = (ks.find(k => k.startsWith('hyper-v')) || '').replace('hyper-v', ''); if (v && v !== ui.ver) { ui.ver = v; if (ui.tab === 'you' && !ui.view && idle()) render(); } }).catch(() => {});
+readVer(); navigator.serviceWorker?.ready.then(() => setTimeout(readVer, 300)).catch(() => {});
