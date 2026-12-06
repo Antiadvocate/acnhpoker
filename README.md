@@ -15,6 +15,10 @@ A hypertrophy coach for a home gym. Static site, no build step, runs on GitHub P
 
 Everything is stored in the browser's localStorage. The OpenRouter key never leaves the device except in requests to openrouter.ai.
 
+## iPhone app
+
+`.github/workflows/ios.yml` wraps these same files in a Capacitor shell on a GitHub Mac runner and publishes an unsigned `Hyper.ipa` to the `ios-latest` release. Sideload it with a tool that signs with your Apple ID. The app build adds what a web app cannot do: Apple Health (weight, sleep, cardio workouts, resting heart rate and HRV, read-only), rest-timer alerts on the lock screen, and backup export through the share sheet. Its data is separate from the website's: move it across with Export backup → Restore backup.
+
 ## Deploy
 
 Repo Settings → Pages → Deploy from a branch → pick the branch, folder `/ (root)`.

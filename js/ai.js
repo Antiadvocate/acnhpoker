@@ -128,6 +128,13 @@ export function buildContext(checkin) {
   if (body.length > 1) L.push(`BODYWEIGHT: ${body[0].weight}→${body[body.length - 1].weight} ${u} (${body[0].date} to ${body[body.length - 1].date})`);
   const sl = S.sleepLog.filter(x => x.date >= dayKey(now - 7 * DAY));
   if (sl.length) L.push(`SLEEP 7d avg: ${fmt(sl.reduce((a, x) => a + x.hours, 0) / sl.length)} h (${sl.length} nights)`);
+  const vt = S.vitals.filter(x => x.date >= dayKey(now - 30 * DAY));
+  if (vt.length >= 5) {
+    const avg = (xs, k) => { xs = xs.map(x => x[k]).filter(x => x > 0); return xs.length ? Math.round(xs.reduce((a, x) => a + x, 0) / xs.length) : null; };
+    const rec = vt.filter(x => x.date >= dayKey(now - 3 * DAY)), part = (k, name, unit) => avg(vt, k) ? `${name} last 3 days ${avg(rec, k) ?? 'no reading'} vs 30-day average ${avg(vt, k)} ${unit}` : '';
+    const txt = [part('rhr', 'resting heart rate', 'bpm'), part('hrv', 'HRV', 'ms')].filter(Boolean).join('; ');
+    if (txt) L.push(`RECOVERY VITALS (Apple Watch via Apple Health): ${txt}. Resting HR clearly above and HRV clearly below the athlete's own average point to incomplete recovery; treat it as one signal alongside sleep, energy and soreness, not a verdict.`);
+  }
   const cap = capacity();
   if (cap) L.push(`DEMONSTRATED CAPACITY (last ${cap.n} prescribed sessions): finished ${cap.done}/${cap.planned} prescribed sets (${Math.round(cap.completion * 100)}%)${cap.minPerSet ? `; real pace ${fmt(Math.round(cap.minPerSet * 10) / 10)} min per set including rest` : ''}.`);
   const nv = nutritionView();

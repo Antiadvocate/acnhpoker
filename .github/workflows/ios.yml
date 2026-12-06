@@ -1,0 +1,70 @@
+# Builds the iPhone app: the web app in this repo inside a Capacitor shell, with Apple Health and
+# notifications. The .ipa is unsigned (ad-hoc), meant for sideloading tools that sign it with your Apple ID.
+name: iOS app
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['native/**', '.github/workflows/ios.yml', 'js/**', 'css/**', 'index.html', 'icon.svg']
+permissions:
+  contents: write
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Assemble the web app
+        run: |
+          mkdir -p native/www
+          cp -R index.html css js icon.svg manifest.webmanifest native/www/
+          cd native && npm install --no-audit --no-fund
+          cp node_modules/@capacitor/core/dist/capacitor.js www/capacitor.js
+          # The native build loads Capacitor before the app; the website never does.
+          BUILD="$(date -u +%Y-%m-%d) ${GITHUB_SHA::7}"
+          sed -i '' "s|<script type=\"module\" src=\"js/app.js\"></script>|<script src=\"capacitor.js\"></script><script>window.HYPER_BUILD='${BUILD}'</script><script type=\"module\" src=\"js/app.js\"></script>|" www/index.html
+          grep -q capacitor.js www/index.html
+      - name: Create the Xcode project
+        working-directory: native
+        run: |
+          npx cap add ios
+          npx cap sync ios
+          PLIST=ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSHealthShareUsageDescription string 'Hyper reads your weight, sleep, cardio workouts, resting heart rate and HRV so the coach can plan around your recovery.'" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSHealthUpdateUsageDescription string 'Hyper does not write to Apple Health.'" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$PLIST"
+          ICON=$(find ios/App/App/Assets.xcassets/AppIcon.appiconset -name '*.png' | head -1)
+          [ -n "$ICON" ] && cp icon-1024.png "$ICON"
+          xcodebuild -version
+      - name: Build
+        working-directory: native
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -40
+          APP=build/Build/Products/Release-iphoneos/App.app
+          test -d "$APP"
+          # Ad-hoc signature so the HealthKit entitlement is embedded for the sideloading tool to read and re-sign.
+          codesign --force --deep --sign - --entitlements App.entitlements "$APP"
+          codesign -d --entitlements - "$APP" 2>/dev/null | grep -q healthkit
+          mkdir Payload && cp -R "$APP" Payload/ && zip -qry Hyper.ipa Payload
+          ls -lh Hyper.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hyper-ipa
+          path: native/Hyper.ipa
+      - name: Publish as the latest iOS build
+        if: github.ref_name == github.event.repository.default_branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Latest iPhone build of Hyper, rebuilt automatically from ${GITHUB_SHA::7}. Unsigned: install with a sideloading tool that signs with your Apple ID."
+          gh release view ios-latest >/dev/null 2>&1 || gh release create ios-latest --prerelease --title "Hyper for iPhone (latest build)" --notes "$NOTES" --target "$GITHUB_SHA"
+          gh release upload ios-latest native/Hyper.ipa --clobber
+          gh release edit ios-latest --notes "$NOTES"

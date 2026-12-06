@@ -1,0 +1,17 @@
+{
+  "name": "hyper-ios",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Capacitor shell that wraps the Hyper web app as an iPhone app. Built by .github/workflows/ios.yml.",
+  "dependencies": {
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/ios": "^9.0.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/local-notifications": "^9.0.0",
+    "@capacitor/share": "^9.0.0",
+    "@capgo/capacitor-health": "^9.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.0.0"
+  }
+}

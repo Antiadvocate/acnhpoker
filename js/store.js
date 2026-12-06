@@ -35,6 +35,8 @@ function defaults() {
     chat: [],
     nutrition: null,      // summary pulled from the Nutrition app
     lastBackup: 0, backupSnooze: 0,
+    health: { on: false, at: 0, note: '' }, // Apple Health link (iPhone app build only)
+    vitals: [],           // {date, rhr, hrv} from Apple Health
   };
 }
 

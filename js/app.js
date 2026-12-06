@@ -4,6 +4,7 @@ import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups,
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
+import { isNative, BUILD, restAlert, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
 import { syncNutrition, importNutritionBackup, nutritionKey, nutritionView, NUTRITION_URL } from './nutrition.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -320,6 +321,11 @@ function vYou() {
     <label class="field"><span>Plates per side. Add x and a number for how many pairs you own: 45x2, 25, 10x2</span><input data-bind="gear.plates" data-render="blur" value="${esc(S.gear.plates)}"></label>
     <span class="muted small">${isFinite(maxBarLoad()) ? `Heaviest bar you can load: ${fmt(maxBarLoad())} ${U()}. The builder and the coach won't go past it.` : 'A plate with no count is treated as unlimited.'}</span>
   </section>
+  ${isNative ? `<section class="card"><h2>Apple Health</h2>
+    <p class="muted small">${S.health.on ? `Linked. Last sync ${S.health.at ? new Date(S.health.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never'}${S.health.note ? `: ${esc(S.health.note)}` : ''}.` : 'Pulls your weigh-ins, sleep, cardio workouts, resting heart rate and HRV into the log and into what the coach reads. Read-only: nothing is written to Health.'}</p>
+    <button class="btn ${S.health.on ? '' : 'primary'} wide" data-a="healthSync" ${ui.hsync ? 'disabled' : ''}>${ui.hsync ? '<span class="spin"></span> Reading Apple Health…' : S.health.on ? 'Sync now' : 'Connect Apple Health'}</button>
+    ${S.health.on ? '<span class="muted small">It syncs by itself when you open the app. If something is missing, check Settings → Health → Data Access & Devices → Hyper. <button class="link" data-a="healthOff">Unlink</button></span>' : ''}
+  </section>` : ''}
   <section class="card"><h2>Data</h2>
     <div class="list">
       <label class="item"><div><b>Import Strong history</b><span class="muted small">Strong → Settings → Export Data, then pick the CSV</span></div><span class="chev">›</span><input type="file" accept=".csv,text/csv" data-file="strong" hidden></label>
@@ -329,7 +335,7 @@ function vYou() {
       <label class="item"><div><b>Restore backup</b><span class="muted small">Replaces what's on this device</span></div><span class="chev">›</span><input type="file" accept=".json,application/json" data-file="backup" hidden></label>
       <button class="item danger" data-a="resetAll"><div><b>Erase everything</b></div><span class="chev">›</span></button>
     </div>
-    <p class="muted small">${S.workouts.length} sessions · ${S.body.length} weigh-ins · ${S.sleepLog.length} nights of sleep on this device${ui.ver ? ` · app version ${esc(ui.ver)}` : ''}. Live Withings sync needs a server to hold their OAuth secret, which a static Pages site can't do — hence the file import.</p>
+    <p class="muted small">${S.workouts.length} sessions · ${S.body.length} weigh-ins · ${S.sleepLog.length} nights of sleep on this device${ui.ver ? ` · app version ${esc(ui.ver)}` : ''}${BUILD ? ` · iPhone build ${esc(BUILD)}` : ''}.${isNative ? '' : ' Apple Health and lock-screen rest alerts need the iPhone app build (the ios-latest release in this repo).'} Live Withings sync needs a server to hold their OAuth secret, which a static Pages site can't do — hence the file import.</p>
   </section>`;
 }
 
@@ -359,7 +365,9 @@ function beep() {
   [0, 0.22, 0.44].forEach(t => { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 880; o.connect(g); g.connect(actx.destination); g.gain.setValueAtTime(0.25, actx.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + t + 0.18); o.start(actx.currentTime + t); o.stop(actx.currentTime + t + 0.2); });
 }
 function tick() {
-  const w = S.active; if (!w) return;
+  const w = S.active;
+  restAlert(w?.timer?.end || 0, 'Rest over', w ? `Back to ${w.title}.` : '');
+  if (!w) return;
   const el = $('#elapsed') || $('#elapsed2'); if (el) el.textContent = clock((Date.now() - w.start) / 1000);
   const dock = $('#dock'), t = w.timer;
   if (t && Date.now() >= t.end) { w.timer = null; save(); beep(); toast('Rest over. Go.'); }
@@ -377,7 +385,7 @@ async function keepAwake() { try { if (S.active && ui.view === 'workout' && docu
 function startWorkout(plan) {
   if (S.active && !confirm('A workout is already in progress. Replace it?')) return;
   S.active = { id: uid(), title: plan.title, source: plan.source || 'custom', rationale: plan.rationale || '', start: Date.now(), checkin: { ...checkin() }, exercises: JSON.parse(JSON.stringify(plan.exercises)), timer: null, planned: plan.exercises.length ? { sets: plan.exercises.reduce((a, e) => a + e.sets.length, 0), est: estMinutes(plan.exercises) } : null };
-  ui.view = 'workout'; closeSheet(); save(); render(); keepAwake(); window.scrollTo(0, 0);
+  ui.view = 'workout'; closeSheet(); save(); render(); keepAwake(); window.scrollTo(0, 0); allowAlerts();
 }
 const tplToPlan = t => ({ title: t.name, source: 'template', rationale: '', exercises: t.exercises.map(e => makeExercise(e.exId, +e.sets || 3, e.repRange || [8, 12], 2, e.restSec || 120)) });
 const planToTpl = p => ({ id: uid(), name: p.title, exercises: p.exercises.map(e => ({ exId: e.exId, sets: e.sets.length, repRange: e.repRange, restSec: e.restSec })) });
@@ -534,6 +542,8 @@ const A = {
   callCardio() { const k = checkin().call.cardio; ui.cardio = { kind: k.kind, min: k.min, dist: '', incline: k.incline, speed: k.speed, hr: '', cal: '', date: dayKey(), from: `Coach's call: ${callRx(k)}${k.note ? '. ' + k.note : ''}. Change the numbers to what you actually did, then log.` }; cardioSheet(); },
   callDrop() { delete checkin().call; save(); render(); },
   equipSheet,
+  async healthSync() { await healthSync(true); },
+  healthOff() { S.health = { on: false, at: 0, note: '' }; save(); render(); },
   async bookWrite() {
     if (!S.ai.key) return keySheet();
     if (S.ai.playbook.trim() && !confirm('Replace the current playbook with a revised one? Your own edits are given to the model to keep.')) return;
@@ -644,7 +654,9 @@ const A = {
   modelSort(el) { ui.modelSort = el.dataset.v; modelSheet(); },
   modelPick(el) { const k = ui.modelFor || 'model'; S.ai[k] = el.dataset.id; save(); closeSheet(); render(); toast(({ liveModel: 'Set-by-set runs on ', bookModel: 'Playbook is written by ' }[k] || 'Coach is now ') + (el.dataset.id.split('/').pop() || 'the coach model')); },
   // data
-  exportData() { S.lastBackup = Date.now(); save(); if (ui.tab === 'today') render(); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(exportState())], { type: 'application/json' })); a.download = `hyper-backup-${dayKey()}.json`; a.click(); },
+  async exportData() { S.lastBackup = Date.now(); save(); if (ui.tab === 'today') render();
+    if (isNative) { try { await shareFile(`hyper-backup-${dayKey()}.json`, JSON.stringify(exportState())); } catch (e) { if (!/cancel/i.test(e.message || '')) toast(e.message || 'Could not share the backup', 5000); } return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(exportState())], { type: 'application/json' })); a.download = `hyper-backup-${dayKey()}.json`; a.click(); },
   resetAll() { if (confirm('Erase every workout, metric and setting on this device?') && confirm('Really? This cannot be undone.')) { replaceState(null); ui.tab = 'today'; ui.view = null; render(); } },
 };
 
@@ -706,6 +718,34 @@ syncNutrition();
 initCharts();
 setInterval(tick, 500);
 render();
+
+// ================= Apple Health (iPhone app build) =================
+async function healthSync(manual) {
+  if (!isNative || ui.hsync) return;
+  ui.hsync = true; if (manual) render();
+  try {
+    const first = !S.health.on;
+    if (first) await healthConnect();
+    const d = await healthPull(first ? 120 : 30), kg = U() === 'kg', today = dayKey();
+    let nw = 0, ns = 0, nc = 0;
+    for (const x of d.weights) { const v = Math.round((kg ? x.kg : x.kg * 2.2046226) * 10) / 10; if (!S.body.some(b => b.date === x.date && Math.abs(b.weight - v) < 0.05)) { setBodyWeight(x.date, v); nw++; } }
+    for (const x of d.sleep) { if (!S.sleepLog.some(s => s.date === x.date && Math.abs(s.hours - x.hours) < 0.05)) { setSleep(x.date, x.hours); ns++; } if (x.date === today && S.today?.date === today) S.today.sleep = x.hours; }
+    for (const c of d.cardio) { // skip anything already imported, or already logged by hand or from a screenshot around the same time
+      if (S.workouts.some(w => w.id === c.id || (w.cardio && Math.abs(w.start - c.start) < 20 * 6e4))) continue;
+      addWorkout({ id: c.id, title: c.title, source: 'health', start: c.start, end: c.end, exercises: [], cardio: c.cardio }); nc++;
+    }
+    const seen = new Map(S.vitals.map(v => [v.date, v])); for (const v of d.vitals) seen.set(v.date, v);
+    S.vitals = [...seen.values()].sort((a, b) => a.date < b.date ? -1 : 1).slice(-90);
+    const got = d.weights.length + d.sleep.length + d.cardio.length + d.vitals.length;
+    S.health = { on: true, at: Date.now(), note: got ? `${nw} new weigh-in${nw === 1 ? '' : 's'}, ${ns} night${ns === 1 ? '' : 's'}, ${nc} cardio session${nc === 1 ? '' : 's'}` : 'Health returned nothing; check that Hyper is allowed to read' };
+    if (manual) toast(got ? `Apple Health: ${S.health.note}` : 'Apple Health returned nothing. Check the permissions.', 4500);
+  } catch (e) { if (manual) toast(e.message || 'Apple Health sync failed', 5000); }
+  ui.hsync = false; save();
+  if (manual || (!ui.view && idle())) render();
+}
+const autoHealth = () => { if (isNative && S.health.on && Date.now() - S.health.at > 30 * 6e4) healthSync(false); };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoHealth(); });
+setTimeout(autoHealth, 1500);
 
 // ================= self-update =================
 // A home-screen web app is rarely relaunched: iOS just resumes the page it already has in memory, so a new
