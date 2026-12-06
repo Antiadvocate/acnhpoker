@@ -20,6 +20,7 @@ export function lineChart(points, { unit = '', label = '' } = {}) {
   <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}: ${points.length} points, latest ${last.v} ${esc(unit)}">
     ${grid.map(g => `<line class="grid" x1="${L}" x2="${W - R}" y1="${g.y.toFixed(1)}" y2="${g.y.toFixed(1)}"/><text class="ax" x="${L - 6}" y="${(g.y + 3.5).toFixed(1)}" text-anchor="end">${Math.round(g.v)}</text>`).join('')}
     <text class="ax" x="${L}" y="${H - 5}">${pts[0].d}</text><text class="ax" x="${W - R}" y="${H - 5}" text-anchor="end">${last.d}</text>
+    <path class="area" d="${path} L${last.x} ${H - B} L${pts[0].x} ${H - B} Z"/>
     <path class="line" d="${path}"/>
     ${pts.length <= 40 ? pts.map(p => `<circle class="dot" cx="${p.x}" cy="${p.y}" r="2.5"/>`).join('') : ''}
     <line class="cross" y1="${T}" y2="${H - B}" x1="-9" x2="-9"/><circle class="hot" r="5" cx="-9" cy="-9"/>

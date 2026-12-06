@@ -114,59 +114,78 @@ function vOnboard() {
 }
 const equipList = () => `<div class="checks">${EQUIPMENT.map(e => `<button class="check ${S.equipment[e.id] ? 'on' : ''}" data-a="toggle" data-path="equipment.${e.id}"><i></i>${esc(e.name)}</button>`).join('')}</div>`;
 
-function weekStrip() {
+// Concentric progress rings: one per item, outermost first.
+function rings(items, size = 128) {
+  const sw = 13, gap = 3, c = size / 2;
+  return `<svg class="rings" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="${esc(items.map(i => i.label).join(', '))}">${items.map((it, i) => {
+    const r = c - sw / 2 - i * (sw + gap), L = 2 * Math.PI * r, p = Math.max(0, Math.min(1, it.pct || 0));
+    return `<circle class="${it.cls} trk" cx="${c}" cy="${c}" r="${r}" stroke-width="${sw}"/>${p > 0.005 ? `<circle class="${it.cls}" cx="${c}" cy="${c}" r="${r}" stroke-width="${sw}" stroke-linecap="round" stroke-dasharray="${(p * L).toFixed(1)} ${L.toFixed(1)}" transform="rotate(-90 ${c} ${c})"/>` : ''}`;
+  }).join('')}</svg>`;
+}
+// The week at a glance: lifts against the goal, weekly sets against target, average sleep, and the last 7 days.
+function hero() {
+  const now = Date.now(), goal = +S.profile.daysPerWeek || 3, n = lifts().filter(w => w.start > now - 7 * DAY).length;
+  const vol = muscleVolume(now - 7 * DAY), T = targets();
+  const got = Math.round(MUSCLES.reduce((a, m) => a + Math.min(vol[m.id] || 0, T[m.id]), 0)), want = MUSCLES.reduce((a, m) => a + T[m.id], 0);
+  const sl = S.sleepLog.filter(x => x.date >= dayKey(now - 7 * DAY)), avg = sl.length ? Math.round(sl.reduce((a, x) => a + x.hours, 0) / sl.length * 10) / 10 : 0;
   const days = [];
   for (let i = 6; i >= 0; i--) {
-    const d = new Date(Date.now() - i * DAY), k = dayKey(d);
-    const ws = S.workouts.filter(w => dayKey(w.start) === k);
+    const d = new Date(now - i * DAY), k = dayKey(d), ws = S.workouts.filter(w => dayKey(w.start) === k);
     const kind = ws.some(w => w.exercises?.length) ? 'lift' : ws.some(w => w.cardio) ? 'walk' : '';
-    days.push(`<div class="day ${kind} ${i === 0 ? 'now' : ''}"><span>${d.toLocaleDateString('en-US', { weekday: 'narrow' })}</span><i></i></div>`);
+    days.push(`<div class="day ${kind} ${i === 0 ? 'now' : ''}"><i></i><span>${d.toLocaleDateString('en-US', { weekday: 'narrow' })}</span></div>`);
   }
-  const n = lifts().filter(w => w.start > Date.now() - 7 * DAY).length;
-  return `<div class="week"><div class="days">${days.join('')}</div><div class="muted small">${n}/${S.profile.daysPerWeek} lifts · last 7 days</div></div>`;
+  const stat = (cls, label, v, sub) => `<div class="hstat"><span>${label}</span><b class="num ${cls}">${v}<small>${sub}</small></b></div>`;
+  return `<section class="hero"><div class="hrow">${rings([{ cls: 'c1', pct: n / goal, label: `${n} of ${goal} lifts` }, { cls: 'c3', pct: got / want, label: `${got} of ${want} weekly sets` }, { cls: 'c2', pct: avg / 8, label: `${avg || 'no'} hours average sleep` }])}
+    <div class="hstats">${stat('c1', 'Lifts this week', n, `/${goal}`)}${stat('c3', 'Sets on target', got, `/${want}`)}${stat('c2', 'Sleep, 7-day', avg ? fmt(avg) : '–', avg ? ' h' : '')}</div></div>
+    <div class="days">${days.join('')}</div></section>`;
 }
 
 function planRows(exs) {
   return `<ol class="plan">${exs.map(e => `<li><div><b>${esc(e.name)}</b><span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}${e.sets[0]?.w ? ` · ${e.sets[0].w} ${U()}` : ''}</span>${e.note ? `<span class="note">${esc(e.note)}</span>` : ''}</div><span class="tag">${MUSCLE_NAME[exById(e.exId).primary]}</span></li>`).join('')}</ol>`;
 }
 
+const ENERGY = [[1, 'Wrecked'], [2, 'Low'], [3, 'OK'], [4, 'Good'], [5, 'Charged']];
 function vToday() {
   const c = checkin(), rec = recommend(c), h = new Date().getHours();
   const hello = h < 5 ? 'Night shift' : h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : h < 22 ? 'Evening' : 'Late one';
   const d = S.draft;
-  return `<header class="top"><div><div class="eyebrow">${new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</div><h1>${hello}${S.profile.name ? ', ' + esc(S.profile.name) : ''}.</h1></div></header>
-  ${weekStrip()}
-  ${S.active ? `<button class="card resume" data-a="resume"><div><b>${esc(S.active.title)}</b><span class="muted small">In progress · <span id="elapsed2">${clock((Date.now() - S.active.start) / 1000)}</span></span></div><span class="btn primary">Resume</span></button>` : ''}
-  <section class="card"><h2>How are you showing up?</h2>
-    <div class="field"><span>Energy</span>${chips('today.energy', [[1, 'Wrecked'], [2, 'Low'], [3, 'OK'], [4, 'Good'], [5, 'Charged']], c.energy)}</div>
-    <div class="field two"><div><span>Sleep</span><div class="stepper"><button data-a="step" data-path="today.sleep" data-d="-0.5">−</button><b>${fmt(c.sleep)} h</b><button data-a="step" data-path="today.sleep" data-d="0.5">+</button></div></div>
-      <div><span>Time</span><div class="stepper"><button data-a="step" data-path="today.time" data-d="-5">−</button><b>${c.time} min</b><button data-a="step" data-path="today.time" data-d="5">+</button></div></div></div>
-    <div class="field"><span>Focus</span>${chips('today.focus', [['auto', 'Auto'], ...Object.entries(SESSION_TYPES).map(([k, v]) => [k, v.name])], c.focus)}</div>
-    <div class="field"><span>Sore</span><div class="chips">${MUSCLES.map(m => `<button class="chip sm ${c.sore.includes(m.id) ? 'on' : ''}" data-a="sore" data-m="${m.id}">${m.name}</button>`).join('')}</div></div>
-    <label class="field"><span>Anything the coach should know today?</span><textarea rows="2" data-bind="today.note" placeholder="Short on time, elbow is cranky, want legs, keep it to the multi-gym…">${esc(c.note || '')}</textarea></label>
-  </section>
-  <section class="card rec"><div class="eyebrow">Today's call</div><h2>${esc(rec.head)}</h2><p class="muted">${esc(rec.detail)}</p>
+  const backupDue = S.workouts.length >= 5 && Date.now() - Math.max(S.lastBackup || 0, S.backupSnooze || 0) > 21 * DAY;
+  const sum = [`Energy ${ENERGY.find(e => e[0] === +c.energy)?.[1] || 'OK'}`, `${fmt(c.sleep)} h sleep`, `${c.time} min`, c.focus !== 'auto' && SESSION_TYPES[c.focus]?.name, c.sore.length && `${c.sore.length} sore`].filter(Boolean).join(' · ');
+  return `<header class="top"><div><div class="eyebrow">${new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</div><h1>${hello}${S.profile.name ? ', ' + esc(S.profile.name) : ''}</h1></div></header>
+  ${hero()}
+  ${S.active ? `<button class="card resume" data-a="resume"><div><b>${esc(S.active.title)}</b><span class="muted small">In progress · <span id="elapsed2">${clock((Date.now() - S.active.start) / 1000)}</span></span></div><span class="btn primary sm">Resume</span></button>` : ''}
+  <section class="card call"><h2>${esc(rec.head)}</h2><p class="muted">${esc(rec.detail)}</p>
     ${callBox(c.call)}
-    <div class="row"><button class="btn primary" data-a="buildAI" ${ui.building ? 'disabled' : ''}>${ui.building ? '<span class="spin"></span> Coach is thinking…' : 'Build with coach'}</button><button class="btn" data-a="buildQuick">Quick build</button></div>
-    <button class="btn ghost wide" data-a="dayCall" ${ui.calling ? 'disabled' : ''}>${ui.calling ? '<span class="spin"></span> Coach is deciding…' : c.call ? 'Ask the coach again' : 'Lift, cardio or rest? Ask the coach'}</button>
-    ${rec.kind !== 'lift' ? `<button class="btn ghost wide" data-a="walkSheet">Log cardio instead</button>` : ''}
+    <button class="btn primary big" data-a="buildAI" ${ui.building ? 'disabled' : ''}>${ui.building ? '<span class="spin"></span> Coach is thinking…' : 'Build with coach'}</button>
+    <div class="row"><button class="btn" data-a="buildQuick">Quick build</button><button class="btn" data-a="dayCall" ${ui.calling ? 'disabled' : ''}>${ui.calling ? '<span class="spin"></span> Deciding…' : c.call ? 'Ask again' : 'Lift or cardio?'}</button></div>
+    <button class="cisum" data-a="toggle" data-path="ui.ciOpen" aria-expanded="${!!ui.ciOpen}"><span><b>How you're showing up</b><span class="muted small">${esc(sum)}${(c.note || '').trim() ? ` · “${esc(c.note.trim().slice(0, 40))}${c.note.trim().length > 40 ? '…' : ''}”` : ''}</span></span><span class="chev ${ui.ciOpen ? 'open' : ''}">›</span></button>
+    ${ui.ciOpen ? `<div class="ci">
+      <div class="field"><span>Energy</span>${chips('today.energy', ENERGY, c.energy)}</div>
+      <div class="field two"><div><span>Sleep</span><div class="stepper"><button data-a="step" data-path="today.sleep" data-d="-0.5" aria-label="Less sleep">−</button><b class="num">${fmt(c.sleep)} h</b><button data-a="step" data-path="today.sleep" data-d="0.5" aria-label="More sleep">+</button></div></div>
+        <div><span>Time</span><div class="stepper"><button data-a="step" data-path="today.time" data-d="-5" aria-label="Less time">−</button><b class="num">${c.time} min</b><button data-a="step" data-path="today.time" data-d="5" aria-label="More time">+</button></div></div></div>
+      <div class="field"><span>Focus</span>${chips('today.focus', [['auto', 'Auto'], ...Object.entries(SESSION_TYPES).map(([k, v]) => [k, v.name])], c.focus)}</div>
+      <div class="field"><span>Sore</span><div class="chips">${MUSCLES.map(m => `<button class="chip sm ${c.sore.includes(m.id) ? 'on' : ''}" data-a="sore" data-m="${m.id}">${m.name}</button>`).join('')}</div></div>
+      <label class="field"><span>Anything the coach should know today?</span><textarea rows="2" data-bind="today.note" placeholder="Short on time, elbow is cranky, want legs, keep it to the multi-gym…">${esc(c.note || '')}</textarea></label>
+    </div>` : ''}
   </section>
   ${d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${estMinutes(d.exercises)} min · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${planRows(d.exercises)}
-    <button class="btn primary big" data-a="startDraft">Start workout</button><div class="row"><button class="btn ghost" data-a="draftTpl">Save as template</button><button class="btn ghost" data-a="draftDrop">Discard</button></div></section>` : ''}
-  ${S.workouts.length >= 5 && Date.now() - Math.max(S.lastBackup || 0, S.backupSnooze || 0) > 21 * DAY ? `<section class="card"><h2>Back up your log</h2><p class="muted small">${S.workouts.length} sessions live only in this browser${S.lastBackup ? `, last saved ${dateLabel(S.lastBackup)}` : ' and have never been saved out'}. Clearing site data or a phone restore would take them.</p><div class="row"><button class="btn primary" data-a="exportData">Save a backup file</button><button class="btn ghost" data-a="backupLater">Later</button></div></section>` : ''}
+    <button class="btn primary big" data-a="startDraft">Start workout</button><div class="row"><button class="btn" data-a="draftTpl">Save as template</button><button class="btn" data-a="draftDrop">Discard</button></div></section>` : ''}
+  ${backupDue ? `<section class="card"><h2>Back up your log</h2><p class="muted small">${S.workouts.length} sessions live only in this browser${S.lastBackup ? `, last saved ${dateLabel(S.lastBackup)}` : ' and have never been saved out'}. Clearing site data or a phone restore would take them.</p><div class="row"><button class="btn primary" data-a="exportData">Save a backup file</button><button class="btn" data-a="backupLater">Later</button></div></section>` : ''}
   ${nutritionCard()}
-  <section class="card"><div class="head"><h2>Templates</h2><button class="link" data-a="tplNew">+ New</button></div>
-    ${S.templates.length ? `<div class="list">${S.templates.map(t => `<button class="item" data-a="tplOpen" data-id="${t.id}"><div><b>${esc(t.name)}</b><span class="muted small">${t.exercises.map(e => esc(exById(e.exId).name)).join(', ')}</span></div><span class="chev">›</span></button>`).join('')}</div>` : '<p class="muted small">No templates. Build one, or ask the coach to.</p>'}
-    <button class="btn ghost wide" data-a="ask" data-q="Look at my saved templates and my log. Tell me what's wrong with the current split, then design a better week for hypertrophy with my equipment and give me the first session.">Have the coach rebuild my split</button>
+  <section class="card"><div class="head"><h2>Templates</h2><button class="link" data-a="tplNew">New</button></div>
+    ${S.templates.length ? `<div class="list">${S.templates.map(t => `<button class="item" data-a="tplOpen" data-id="${t.id}"><div><b>${esc(t.name)}</b><span class="muted small clip2">${t.exercises.map(e => esc(exById(e.exId).name)).join(', ')}</span></div><span class="chev">›</span></button>`).join('')}</div>` : '<p class="muted small">No templates. Build one, or ask the coach to.</p>'}
   </section>
-  ${rec.kind === 'lift' ? `<button class="btn ghost wide" data-a="walkSheet">Log cardio (walk or run)</button>` : ''}
-  <button class="btn ghost wide" data-a="emptyStart">Start an empty workout</button>`;
+  <section class="card flush"><div class="list">
+    <button class="item" data-a="walkSheet"><div><b>Log cardio</b><span class="muted small">Walk, run or row, typed or read from a screenshot</span></div><span class="chev">›</span></button>
+    <button class="item" data-a="emptyStart"><div><b>Start an empty workout</b><span class="muted small">Add lifts as you go</span></div><span class="chev">›</span></button>
+    <button class="item" data-a="ask" data-q="Look at my saved templates and my log. Tell me what's wrong with the current split, then design a better week for hypertrophy with my equipment and give me the first session."><div><b>Have the coach rebuild my split</b><span class="muted small">Reads your templates and log, then proposes a week</span></div><span class="chev">›</span></button>
+  </div></section>`;
 }
 
 const callRx = k => [k.where, `${k.min} min`, k.incline && `incline ${k.incline}%`, k.speed && `${k.speed} mph`].filter(Boolean).join(' · ');
 function callBox(k) {
   if (!k) return '';
-  return `<div class="live"><div class="eyebrow">Coach's call · ${esc((k.model || '').split('/').pop())}</div><b>${esc(k.headline || ({ lift: 'Lift', cardio: 'Cardio', rest: 'Rest' })[k.call])}</b><p>${esc(k.why)}</p>
+  return `<div class="live"><div class="eyebrow acc">Coach's call</div><b>${esc(k.headline || ({ lift: 'Lift', cardio: 'Cardio', rest: 'Rest' })[k.call])}</b><p>${esc(k.why)}</p>
   ${k.cardio ? `<span class="muted small">${esc(callRx(k.cardio))}${k.cardio.note ? ' · ' + esc(k.cardio.note) : ''}</span>` : ''}
   <div class="row">${k.call === 'lift' ? '<button class="btn primary sm" data-a="callBuild">Build that session</button>' : k.call === 'cardio' && k.cardio ? '<button class="btn primary sm" data-a="callCardio">Log it when done</button>' : ''}<button class="btn ghost sm" data-a="callDrop">Clear</button></div></div>`;
 }
@@ -200,19 +219,20 @@ async function askLive(e, si) {
 function vWorkout() {
   const w = S.active;
   const total = w.exercises.reduce((a, e) => a + e.sets.length, 0), done = w.exercises.reduce((a, e) => a + e.sets.filter(s => s.done).length, 0);
-  return `<header class="wtop"><button class="link" data-a="minimize">‹ Back</button><div class="wmeta"><b id="elapsed">${clock((Date.now() - w.start) / 1000)}</b><span class="muted small">${done}/${total} sets</span></div><button class="btn primary sm" data-a="finish">Finish</button></header>
+  const curEi = w.exercises.findIndex(e => e.sets.some(s => !s.done)); // the one set to do next gets the highlight
+  return `<header class="wtop"><button class="link" data-a="minimize">‹ Back</button><div class="wmeta"><b id="elapsed" class="num">${clock((Date.now() - w.start) / 1000)}</b><span class="muted small">${done}/${total} sets</span></div><button class="btn primary sm" data-a="finish">Finish</button></header>
   <div class="progress"><i style="width:${total ? done / total * 100 : 0}%"></i></div>
   <input class="title" data-bind="active.title" value="${esc(w.title)}" aria-label="Workout name">
   ${w.rationale ? `<p class="muted small pad">${esc(w.rationale)}</p>` : ''}
-  <div class="field pad"><span>Set-by-set coach${S.ai.key ? '' : ' (no key: app math)'}</span>${chips('ai.live', LIVE, S.ai.live)}</div>
+  <div class="seg-row"><span class="muted small">Set-by-set coach${S.ai.key ? '' : ' (app math)'}</span><div class="seg">${[['off', 'Off'], ['button', 'On tap'], ['auto', 'Auto']].map(([v, l]) => `<button class="${S.ai.live === v ? 'on' : ''}" data-a="set" data-path="ai.live" data-val="${v}">${l}</button>`).join('')}</div></div>
   ${w.exercises.map((e, ei) => {
-    const ex = exById(e.exId), lp = lastPerf(e.exId);
-    return `<section class="card ex"><div class="head"><div><h3>${esc(e.name)}</h3><span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}</span></div><button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Exercise options">⋯</button></div>
+    const ex = exById(e.exId), lp = lastPerf(e.exId), allDone = e.sets.every(x => x.done), cur = ei === curEi ? e.sets.findIndex(x => !x.done) : -1;
+    return `<section class="card ex ${allDone ? 'fin' : ''}"><div class="head"><div><h3>${esc(e.name)}</h3><span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}</span></div><button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Exercise options">⋯</button></div>
     ${e.note ? `<p class="note">${esc(e.note)}</p>` : ''}${(S.exInfo[e.exId]?.note || '').trim() ? `<p class="note">Your note: ${esc(S.exInfo[e.exId].note)}</p>` : ''}${e.hint ? `<p class="hint">${esc(e.hint)}</p>` : ''}${ex.load === 'bb' ? plateBox(e, ei) : ''}
     <div class="sets"><div class="set hd"><span>Set</span><span>Last</span><span>${ex.load === 'bw' ? '+' + U() : U()}</span><span>Reps</span><span>RIR</span><span></span></div>
     ${e.sets.map((s, si) => {
       const pv = lp?.sets[si];
-      return `<div class="set ${s.done ? 'done' : ''}"><span class="n">${si + 1}</span><span class="prev">${pv ? `${fmt(pv.w) || 'BW'}×${+pv.rl > 0 && +pv.rr > 0 ? `${pv.rl}/${pv.rr}` : pv.r}` : '—'}</span>
+      return `<div class="set ${s.done ? 'done' : ''} ${si === cur ? 'cur' : ''}"><span class="n">${si + 1}</span><span class="prev">${pv ? `${fmt(pv.w) || 'BW'}×${+pv.rl > 0 && +pv.rr > 0 ? `${pv.rl}/${pv.rr}` : pv.r}` : '—'}</span>
       <input inputmode="decimal" data-bind="active.exercises.${ei}.sets.${si}.w" value="${esc(s.w)}" placeholder="${ex.load === 'bw' ? 'BW' : (pv ? fmt(pv.w) : '')}" aria-label="Weight">
       ${S.exInfo[e.exId]?.sides ? `<span class="lr"><input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.rl" value="${esc(s.rl ?? '')}" placeholder="L${s.t ? ' ' + s.t : ''}" aria-label="Left reps"><input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.rr" value="${esc(s.rr ?? '')}" placeholder="R${s.t ? ' ' + s.t : ''}" aria-label="Right reps"></span>`
       : `<input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.r" value="${esc(s.r)}" placeholder="${s.t || (pv ? pv.r : e.repRange[0] + '–' + e.repRange[1])}" aria-label="Reps">`}
@@ -221,11 +241,11 @@ function vWorkout() {
     }).join('')}</div>
     <input class="cmt" data-bind="active.exercises.${ei}.comment" value="${esc(e.comment || '')}" placeholder="Note on this lift (feel, pain, setup)…" aria-label="Note on this lift">
     <div id="live${ei}">${liveBox(e, ei)}</div>
-    <div class="row"><button class="btn ghost sm" data-a="addSet" data-ei="${ei}">+ Set</button>${e.sets.length > 1 ? `<button class="btn ghost sm" data-a="delSet" data-ei="${ei}">− Set</button>` : ''}${S.ai.live !== 'off' && e.sets.some(s => s.done) ? `<button class="btn sm" data-a="liveAsk" data-ei="${ei}">Coach that set</button>` : ''}</div></section>`;
+    <div class="row"><button class="btn sm" data-a="addSet" data-ei="${ei}">+ Set</button>${e.sets.length > 1 ? `<button class="btn sm" data-a="delSet" data-ei="${ei}">− Set</button>` : ''}${S.ai.live !== 'off' && e.sets.some(s => s.done) ? `<button class="btn sm acc" data-a="liveAsk" data-ei="${ei}">Coach that set</button>` : ''}</div></section>`;
   }).join('')}
   <button class="btn wide" data-a="pickOpen" data-mode="add">+ Add exercise</button>
   <button class="btn ghost wide danger" data-a="cancelWorkout">Discard workout</button>
-  <div class="dock" id="dock" hidden><div class="dbar"><i id="dockbar"></i></div><div class="drow"><button data-a="timerAdj" data-d="-15">−15</button><div><span class="muted small">Rest</span><b id="docktime">0:00</b></div><button data-a="timerAdj" data-d="15">+15</button><button class="skip" data-a="timerSkip">Skip</button></div></div>`;
+  <div class="dock" id="dock" hidden><div class="dbar"><i id="dockbar"></i></div><div class="drow"><button data-a="timerAdj" data-d="-15">−15</button><div><span class="muted small">Rest</span><b id="docktime" class="num">0:00</b></div><button data-a="timerAdj" data-d="15">+15</button><button class="skip" data-a="timerSkip">Skip</button></div></div>`;
 }
 
 function vHistory() {
@@ -250,7 +270,7 @@ function vProgress() {
   const max = Math.max(...MUSCLES.map(m => Math.max(vol[m.id] || 0, T[m.id])), 1) * 1.1;
   const bw = S.body.slice(-90).map(b => ({ t: new Date(b.date + 'T12:00').getTime(), v: b.weight }));
   return `<header class="top"><h1>Progress</h1></header>
-  <div class="tiles"><div class="tile"><span>Lifts · 7d</span><b>${l7.length}<small>/${S.profile.daysPerWeek}</small></b></div><div class="tile"><span>Hard sets · 7d</span><b>${sets7}</b></div><div class="tile"><span>Lifts · 28d</span><b>${l28}</b></div><div class="tile"><span>Sleep · 7d avg</span><b>${slAvg ? fmt(Math.round(slAvg * 10) / 10) + '<small> h</small>' : '—'}</b></div></div>
+  <div class="tiles"><div class="tile"><span>Lifts, 7 days</span><b class="c1">${l7.length}<small>/${S.profile.daysPerWeek}</small></b></div><div class="tile"><span>Hard sets, 7 days</span><b class="c3">${sets7}</b></div><div class="tile"><span>Lifts, 28 days</span><b>${l28}</b></div><div class="tile"><span>Sleep, 7-day average</span><b class="c2">${slAvg ? fmt(Math.round(slAvg * 10) / 10) + '<small> h</small>' : '—'}</b></div></div>
   <section class="card"><h2>Weekly sets per muscle</h2><p class="muted small">Last 7 days against your target. Secondary work counts half. The tick is the target.</p>
     <div class="bars">${MUSCLES.map(m => { const v = vol[m.id] || 0, t = T[m.id]; return `<div class="bar ${v >= t ? 'hit' : ''}" title="${m.name}: ${fmt(v)} of ${t} sets"><span class="bl">${m.name}</span><div class="bt"><i style="width:${Math.min(100, v / max * 100)}%"></i><u style="left:${t / max * 100}%"></u></div><span class="bv">${fmt(v)}<small>/${t}</small></span></div>`; }).join('')}</div></section>
   <section class="card"><h2>Strength trend</h2>${tr.length ? `<select data-bind="ui.trendEx" data-render="1">${tr.map(t => `<option value="${t.ex.id}" ${t.ex.id === ui.trendEx ? 'selected' : ''}>${esc(t.ex.name)} (${t.n})</option>`).join('')}</select><p class="muted small">Estimated 1-rep max per session, ${U()}. For hypertrophy the line just needs to drift up.</p>${lineChart(series, { unit: U(), label: 'Estimated 1RM' })}` : '<div class="empty small">Log a few sessions and your lifts chart here.</div>'}</section>
