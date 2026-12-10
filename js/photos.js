@@ -41,10 +41,14 @@ export async function removePhoto(id) {
   if (urls.has(id)) { URL.revokeObjectURL(urls.get(id)); urls.delete(id); }
   await tx('readwrite', s => s.delete(id)).catch(() => {});
 }
-// A fresh one each set: random, never the same picture twice in a row when there is more than one.
-let last = '';
+// A shuffled deck: every picture is shown once, in random order, before any comes round again.
+// "seen" is kept with your settings, so the round carries on across sets, sessions and app restarts.
+// Pictures added mid-round join the round; removed ones drop out. A new round never opens on the last one shown.
 export function randomPhoto() {
-  const pool = S.mantra.imgs.length > 1 ? S.mantra.imgs.filter(x => x !== last) : S.mantra.imgs;
-  if (!pool.length) return '';
-  return (last = pool[Math.floor(Math.random() * pool.length)]);
+  const all = S.mantra.imgs; if (!all.length) return '';
+  let seen = (S.mantra.seen || []).filter(x => all.includes(x)), pool = all.filter(x => !seen.includes(x));
+  if (!pool.length) { const last = seen.at(-1); seen = []; pool = all.length > 1 ? all.filter(x => x !== last) : all; }
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  S.mantra.seen = [...seen, pick]; save();
+  return pick;
 }
