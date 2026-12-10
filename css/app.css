@@ -103,6 +103,8 @@ input.title { background: transparent; font-size: 30px; font-weight: 800; letter
 .mtext .say { font-size: 34px; font-weight: 800; letter-spacing: -.02em; line-height: 1.15; margin: 0; text-shadow: 0 2px 16px rgba(0,0,0,.5); }
 .mtext .muted { color: rgba(255,255,255,.75); } .mstat { font-weight: 650; font-size: 15px; } .mframe.ok .mstat { color: var(--accent); font-size: 20px; }
 .mtext .meter { background: rgba(255,255,255,.2); } .mtext .btn.ghost { color: #fff; background: rgba(255,255,255,.14); } .mtext .row { gap: 10px; }
+.cclock { display: flex; flex-direction: column; align-items: center; padding: 36px 0 22px; } .cclock b { font-size: 76px; font-weight: 750; letter-spacing: -.03em; line-height: 1; }
+.cnext { display: flex; flex-direction: column; gap: 6px; } .card .say { font-size: 22px; font-weight: 750; margin: 4px 0 0; }
 .phgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .ph { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: var(--card2); } .ph img { width: 100%; height: 100%; object-fit: cover; display: block; } .ph.gone { opacity: .3; }
 .ph button { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; font-size: 16px; line-height: 24px; text-align: center; }
