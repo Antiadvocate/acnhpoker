@@ -6,6 +6,7 @@ import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
 import { isNative, BUILD, restAlert, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
 import { mantraFor, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
+import { addPhotos, loadPhoto, photoUrl, removePhoto, randomPhoto } from './photos.js';
 import { syncNutrition, importNutritionBackup, nutritionKey, nutritionView, NUTRITION_URL } from './nutrition.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -231,27 +232,46 @@ function mantraBox(e, ei, si) {
   }[m.phase];
   return `<div class="mantra ${m.phase}">${body}</div>`;
 }
+// Full-frame picture while you say it: one of your mantra photos, a new random one each set.
+const FRAME = new Set(['listening', 'checking', 'miss', 'error', 'ok']);
+function frameHtml() {
+  const m = ui.mg, e = m && S.active?.exercises[m.ei], s = e?.sets[m.si];
+  if (!s || !s.img || !FRAME.has(m.phase)) return '';
+  const url = photoUrl(s.img), btn = (a, l, c = '') => `<button class="btn ${c}" data-a="${a}" data-ei="${m.ei}" data-si="${m.si}">${l}</button>`;
+  const status = { listening: '<span class="dot"></span> Listening', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Go.', miss: m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything', error: esc(m.err) }[m.phase];
+  return `<div class="mframe ${m.phase}" style="${url ? `background-image:url('${url}')` : ''}"><div class="mtext">
+    <span class="muted small">${esc(e.name)} · set ${m.si + 1}</span><p class="say">“${esc(mantraFor(e, s))}”</p><div class="mstat">${status}</div>
+    ${m.phase === 'listening' ? `<div class="meter"><i id="mlevelf"></i></div>` : ''}
+    <div class="row">${/miss|error/.test(m.phase) ? btn('mantraGo', 'Again', 'primary') + btn('mantraSkip', 'Skip', 'ghost') : m.phase === 'ok' ? '' : btn('mantraCancel', 'Not yet', 'ghost') + btn('mantraSkip', 'Skip', 'ghost')}</div></div></div>`;
+}
+function paintFrame() { const el = $('#mframe'); if (el) el.innerHTML = frameHtml(); document.body.classList.toggle('lock', !!el?.innerHTML || $('#sheet').classList.contains('on')); }
+// Photos are in IndexedDB, so <img data-pid> tags get their address once it has been read.
+function hydratePhotos() { document.querySelectorAll('img[data-pid]:not([src])').forEach(async i => { const u = await loadPhoto(i.dataset.pid); if (u) i.src = u; else i.closest('.ph')?.classList.add('gone'); }); }
 function paintMantra(ei) {
   const e = S.active?.exercises[ei], el = $('#mantra' + ei); if (!e || !el) return;
   const si = e.sets.findIndex(x => !x.done);
   el.innerHTML = si >= 0 && needsMantra(e, e.sets[si]) ? mantraBox(e, ei, si) : '';
+  paintFrame();
 }
 async function listenFor(ei, si) {
   const w = S.active, e = w?.exercises[ei], s = e?.sets[si];
   if (!needsMantra(e, s) || listening()) return;
   const id = w.id, line = mantraFor(e, s), set = (phase, x = {}) => { ui.mg = { ei, si, phase, ...x }; paintMantra(ei); };
+  if (S.mantra.imgs.length && !S.mantra.imgs.includes(s.img)) { s.img = randomPhoto(); await loadPhoto(s.img); }
   if (!S.ai.key) return set('error', { err: 'Add your OpenRouter key under You to check it by voice' });
   set('listening');
   try {
-    const clip = await record({ ctx: actx, onLevel: v => { const b = $('#mlevel' + ei); if (b) b.style.width = Math.round(v * 100) + '%'; } });
+    const clip = await record({ ctx: actx, onLevel: v => { for (const b of [$('#mlevel' + ei), $('#mlevelf')]) if (b) b.style.width = Math.round(v * 100) + '%'; } });
     if (S.active?.id !== id || s.said) return;
     if (!clip) return set('miss', { heard: '' });
     set('checking');
     const heard = await transcribe(clip);
     if (S.active?.id !== id || s.said) return;
     if (!matches(heard, line)) return set('miss', { heard });
-    s.said = heard.slice(0, 120); ui.mg = null; save();
-    navigator.vibrate?.(60); toast('Heard it. Go.', 1600); render();
+    s.said = heard.slice(0, 120); save(); navigator.vibrate?.(60);
+    if (s.img) { set('ok'); await new Promise(r => setTimeout(r, 900)); } else toast('Heard it. Go.', 1600);
+    if (ui.mg?.si === si && ui.mg.ei === ei) ui.mg = null;
+    if (S.active?.id === id) render();
   } catch (err) { if (S.active?.id === id) set('error', { err: err.message }); }
 }
 // When rest runs out, the next set starts by listening for its mantra.
@@ -293,6 +313,7 @@ function vWorkout() {
   }).join('')}
   <button class="btn wide" data-a="pickOpen" data-mode="add">+ Add exercise</button>
   <button class="btn ghost wide danger" data-a="cancelWorkout">Discard workout</button>
+  <div id="mframe">${frameHtml()}</div>
   <div class="dock" id="dock" hidden><div class="dbar"><i id="dockbar"></i></div><div class="drow"><button data-a="timerAdj" data-d="-15">−15</button><div><span class="muted small">Rest</span><b id="docktime" class="num">0:00</b></div><button data-a="timerAdj" data-d="15">+15</button><button class="skip" data-a="timerSkip">Skip</button></div></div>`;
 }
 
@@ -387,6 +408,10 @@ function vYou() {
     ${S.mantra.on ? `<label class="field"><span>Your mantra</span><input data-bind="mantra.text" value="${esc(S.mantra.text)}" placeholder="I will do this"></label>
     <button class="check ${S.mantra.auto ? 'on' : ''}" data-a="toggle" data-path="mantra.auto"><i></i>Start listening when rest runs out</button>
     <label class="field"><span>Transcription model</span><input data-bind="mantra.model" value="${esc(S.mantra.model)}" placeholder="${MANTRA_MODEL}" autocomplete="off" autocapitalize="off"></label>
+    <div class="field"><span>Mantra pictures</span>
+      <div class="phgrid">${S.mantra.imgs.map(id => `<div class="ph"><img data-pid="${esc(id)}" alt=""><button data-a="mantraImgDel" data-id="${esc(id)}" aria-label="Remove picture">×</button></div>`).join('')}
+      <label class="ph add">${ui.adding ? '<span class="spin"></span>' : '+'}<input type="file" accept="image/*" multiple data-file="mantraImg" hidden></label></div>
+      <span class="muted small">${S.mantra.imgs.length ? `${S.mantra.imgs.length} picture${S.mantra.imgs.length > 1 ? 's' : ''}. Each set pulls a random one to fill the screen while you say it.` : 'Pick from your photos. Each set pulls a random one to fill the screen while you say it.'} They stay on this phone and aren't part of the backup file.</span></div>
     <span class="muted small">The set stays locked until the phone hears it. The coach can give a lift, or a single set, its own line; you can change a lift's line from its ⋯ menu. Each check sends a few seconds of audio to OpenRouter, about a thousandth of a cent; nothing is sent while you're silent.</span>` : ''}
   </section>
   ${(() => { const out = Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid); return out.length ? `<section class="card"><h2>Lifts you've ruled out</h2><p class="muted small">Neither the builder nor the coach will program these.</p><div class="list">${out.map(id => `<div class="item"><div><b>${esc(exById(id).name)}</b>${S.exInfo[id].note ? `<span class="muted small">${esc(S.exInfo[id].note)}</span>` : ''}</div><button class="link" data-a="exAllow" data-id="${esc(id)}">Allow</button></div>`).join('')}</div></section>` : ''; })()}
@@ -425,6 +450,8 @@ function render() {
   tabs.innerHTML = ['today', 'history', 'progress', 'coach', 'you'].map(t => `<button class="${ui.tab === t ? 'on' : ''}" data-a="tab" data-t="${t}">${icon(t)}<span>${t[0].toUpperCase() + t.slice(1)}</span></button>`).join('');
   if (key === 'coach') { const c = $('#chat'); window.scrollTo(0, document.body.scrollHeight); c && (c.scrollTop = c.scrollHeight); }
   else window.scrollTo(0, same ? y : 0);
+  hydratePhotos();
+  document.body.classList.toggle('lock', !!$('#mframe')?.innerHTML.trim() || $('#sheet').classList.contains('on'));
   tick();
 }
 
@@ -599,7 +626,7 @@ const A = {
   onboardDone() { if (+S.profile.bodyweight > 0) setBodyWeight(dayKey(), +S.profile.bodyweight); S.profile.onboarded = true; save(); render(); },
   closeSheet() { const v = ui.view === 'workout'; closeSheet(); if (v) render(); },
   resume() { ui.view = 'workout'; render(); keepAwake(); },
-  minimize() { cancelListen(); ui.mg = null; ui.view = null; render(); },
+  minimize() { cancelListen(); ui.mg = null; document.body.classList.remove('lock'); ui.view = null; render(); },
   buildQuick() { S.draft = generateLocal(checkin()); save(); render(); $('#draft')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
   async buildAI() {
     if (!S.ai.key) return keySheet();
@@ -634,8 +661,9 @@ const A = {
   exAllow(el) { if (S.exInfo[el.dataset.id]) S.exInfo[el.dataset.id].avoid = false; save(); render(); },
   equipDone() { for (const [id, i] of Object.entries(S.equipInfo)) if (!(+i.max > 0) && !(i.note || '').trim()) delete S.equipInfo[id]; save(); closeSheet(); render(); },
   mantraGo(el) { ensureAudio(); listenFor(+el.dataset.ei, +el.dataset.si); },
-  mantraCancel() { cancelListen(); ui.mg = null; S.active?.exercises.forEach((e, i) => paintMantra(i)); },
-  mantraSkip(el) { cancelListen(); const s = S.active.exercises[el.dataset.ei].sets[el.dataset.si]; s.said = 'skipped'; ui.mg = null; save(); render(); },
+  mantraCancel() { cancelListen(); ui.mg = null; S.active?.exercises.forEach((e, i) => paintMantra(i)); paintFrame(); },
+  async mantraImgDel(el) { await removePhoto(el.dataset.id); render(); },
+  mantraSkip(el) { cancelListen(); document.body.classList.remove('lock'); const s = S.active.exercises[el.dataset.ei].sets[el.dataset.si]; s.said = 'skipped'; ui.mg = null; save(); render(); },
   liveAsk(el) { const e = S.active.exercises[el.dataset.ei], si = e.sets.map(s => s.done).lastIndexOf(true); if (si >= 0 && !e.live?.loading) askLive(e, si); },
   liveDismiss(el) { const e = S.active.exercises[el.dataset.ei]; delete e.live; save(); paintLive(e); },
   liveApply(el) {
@@ -701,7 +729,7 @@ const A = {
   cancelWorkout() { if (!confirm('Discard this workout? Nothing from it will be saved.')) return; S.active = null; ui.view = null; save(); render(); },
   finish() {
     const w = S.active, undone = w.exercises.reduce((a, e) => a + e.sets.filter(s => !s.done).length, 0);
-    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(({ w, r, rir, rl, rr }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}) })) })).filter(e => e.sets.length);
+    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(({ w, r, rir, rl, rr, said }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}), ...(said ? { mantra: said === 'skipped' ? 'skipped' : 'said' } : {}) })) })).filter(e => e.sets.length);
     if (!exs.length) { if (confirm('Nothing logged. Discard this workout?')) { S.active = null; ui.view = null; save(); render(); } return; }
     if (undone && !confirm(`${undone} set${undone > 1 ? 's' : ''} not checked off. Finish anyway?`)) return;
     const prs = exs.map(e => { const from = bestE1rm(e.exId), to = Math.max(...e.sets.map(s => e1rm(s.w, s.r))); return from > 0 && to > from + 0.01 ? { name: e.name, from: Math.round(from), to: Math.round(to) } : null; }).filter(Boolean);
@@ -756,7 +784,9 @@ function showPlates(el) {
 }
 
 async function readFile(el) {
-  const f = el.files[0]; if (!f) return; if (el.dataset.file === 'cardio') { el.value = ''; return readCardio(f); } const text = await f.text(); el.value = '';
+  const f = el.files[0]; if (!f) return;
+  if (el.dataset.file === 'mantraImg') { const fs = [...el.files]; el.value = ''; ui.adding = fs.length; render(); const n = await addPhotos(fs); ui.adding = 0; render(); return toast(n ? `Added ${n} picture${n > 1 ? 's' : ''}` : 'Could not read those pictures', 3000); }
+  if (el.dataset.file === 'cardio') { el.value = ''; return readCardio(f); } const text = await f.text(); el.value = '';
   try {
     if (el.dataset.file === 'strong') { const n = importStrong(text); toast(n ? `Imported ${n} sessions from Strong` : 'Nothing new in that file'); }
     else if (el.dataset.file === 'nutrition') { const n = importNutritionBackup(text); toast(`Linked ${n} days of nutrition`); }
