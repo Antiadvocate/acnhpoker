@@ -240,7 +240,8 @@ function frameHtml() {
   if (!s || !s.img || !FRAME.has(m.phase)) return '';
   const url = photoUrl(s.img), btn = (a, l, c = '') => `<button class="btn ${c}" data-a="${a}" data-ei="${m.ei}" data-si="${m.si}">${l}</button>`;
   const status = { listening: '<span class="dot"></span> Listening', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Go.', miss: m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything', error: esc(m.err) }[m.phase];
-  return `<div class="mframe ${m.phase}" style="${url ? `background-image:url('${url}')` : ''}"><div class="mtext">
+  const bg = url ? ` style="background-image:url('${url}')"` : '';
+  return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
     <span class="muted small">${esc(e.name)} · set ${m.si + 1}</span><p class="say">“${esc(mantraFor(e, s))}”</p><div class="mstat">${status}</div>
     ${m.phase === 'listening' ? `<div class="meter"><i id="mlevelf"></i></div>` : ''}
     <div class="row">${/miss|error/.test(m.phase) ? btn('mantraGo', 'Again', 'primary') + btn('mantraSkip', 'Skip', 'ghost') : m.phase === 'ok' ? '' : btn('mantraCancel', 'Not yet', 'ghost') + btn('mantraSkip', 'Skip', 'ghost')}</div></div></div>`;

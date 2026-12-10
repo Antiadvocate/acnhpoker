@@ -94,8 +94,11 @@ input.title { background: transparent; font-size: 30px; font-weight: 800; letter
 .mantra .row { align-items: center; } .link.dim { color: var(--muted); font-weight: 550; margin-left: auto; }
 .meter { height: 6px; border-radius: 4px; background: var(--card2); overflow: hidden; } .meter i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .08s; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); margin-right: 4px; vertical-align: 1px; animation: blink 1s ease-in-out infinite; } @keyframes blink { 50% { opacity: .25; } }
-.mframe { position: fixed; inset: 0; z-index: 40; background: #000 center / cover no-repeat; display: flex; align-items: flex-end; animation: fadeo .25s; }
-.mframe::before { content: ''; position: absolute; inset: 0; background: linear-gradient(to top, rgba(0,0,0,.85) 0%, rgba(0,0,0,.35) 38%, rgba(0,0,0,0) 60%); }
+.mframe { position: fixed; inset: 0; z-index: 40; background: #000; display: flex; align-items: flex-end; overflow: hidden; animation: fadeo .25s; }
+/* the whole picture, never cropped: fitted to the screen, with a blurred copy of itself filling the bars */
+.mframe > div:not(.mtext) { position: absolute; inset: 0; background: center / contain no-repeat; }
+.mframe .mblur { background-size: cover; filter: blur(28px) brightness(.45); transform: scale(1.15); }
+.mframe .mshade { background: linear-gradient(to top, rgba(0,0,0,.9) 0%, rgba(0,0,0,.5) 30%, rgba(0,0,0,0) 52%); }
 .mtext { position: relative; width: 100%; max-width: 560px; margin: 0 auto; padding: 22px 22px calc(var(--safe-b) + 26px); display: flex; flex-direction: column; gap: 10px; color: #fff; }
 .mtext .say { font-size: 34px; font-weight: 800; letter-spacing: -.02em; line-height: 1.15; margin: 0; text-shadow: 0 2px 16px rgba(0,0,0,.5); }
 .mtext .muted { color: rgba(255,255,255,.75); } .mstat { font-weight: 650; font-size: 15px; } .mframe.ok .mstat { color: var(--accent); font-size: 20px; }
