@@ -52,21 +52,42 @@ const fmtOf = mime => /mp4|aac|m4a/.test(mime) ? 'mp4' : /ogg/.test(mime) ? 'ogg
 let current = null; // one capture at a time
 export const listening = () => !!current;
 export function cancelListen() { current?.abort(); }
+const DEAD = 'dead';
+// A mic the phone hands back dead (perfect digital silence, which no real room gives) is opened once more.
+export async function record(opts = {}) {
+  current?.abort();
+  let r = await recordOnce(opts);
+  if (r === DEAD) {
+    let stop = false; const wait = { abort: () => { stop = true; } }; current = wait; // still cancellable while it waits
+    await new Promise(x => setTimeout(x, 250)); if (current === wait) current = null;
+    r = stop ? null : await recordOnce(opts); if (r === DEAD) r = null;
+  }
+  return r;
+}
 
 // Resolves to { blob, format } once speech has started and then gone quiet, or null if nobody spoke.
 // ctx: an AudioContext already unlocked by a tap. iOS keeps a context made outside a tap suspended, and a
 // suspended one reads silence; without a running one, record a fixed few seconds instead of listening for the end.
-export function record({ onLevel, ctx: shared, maxMs = 8000, quietMs = 900, waitMs = 6000, blindMs = 3500 } = {}) {
+function recordOnce({ onLevel, ctx: shared, maxMs = 8000, quietMs = 900, waitMs = 6000, blindMs = 3500 } = {}) {
   if (!navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) return Promise.reject(new Error('This browser cannot record audio.'));
   return new Promise((resolve, reject) => {
-    let stream, rec, ctx, src, own = false, raf, timer, done = false, spoke = false, lastLoud = 0, t0 = 0;
-    const chunks = [];
-    const cleanup = () => { cancelAnimationFrame(raf); clearTimeout(timer); try { src?.disconnect(); if (own) ctx?.close(); } catch { /* closed */ } stream?.getTracks().forEach(t => t.stop()); current = null; };
-    const finish = keep => { if (done) return; done = true; if (rec?.state === 'recording') { rec.onstop = () => { cleanup(); resolve(keep && spoke ? { blob: new Blob(chunks, { type: rec.mimeType }), format: fmtOf(rec.mimeType) } : null); }; rec.stop(); } else { cleanup(); resolve(null); } };
-    current = { abort: () => finish(false) };
+    let stream, rec, ctx, src, own = false, raf, timer, done = false, spoke = false, lastLoud = 0, t0 = 0, peak = 0;
+    const chunks = [], me = {};
+    const cleanup = () => { cancelAnimationFrame(raf); clearTimeout(timer); try { src?.disconnect(); if (own) ctx?.close(); } catch { /* closed */ } stream?.getTracks().forEach(t => t.stop()); if (current === me) current = null; };
+    // Keeping: wait for the recorder's last data, but never more than 1.5 s (the phone doesn't always say it stopped).
+    // Dropping (skip, cancel, nothing said): let go of the mic at once.
+    const finish = (keep, why) => {
+      if (done) return; done = true;
+      if (keep && rec?.state === 'recording') {
+        let out = false; const end = () => { if (out) return; out = true; cleanup(); resolve(spoke ? { blob: new Blob(chunks, { type: rec.mimeType }), format: fmtOf(rec.mimeType) } : null); };
+        rec.onstop = end; setTimeout(end, 1500); try { rec.stop(); } catch { end(); }
+      } else { try { if (rec?.state === 'recording') { rec.onstop = null; rec.stop(); } } catch { /* already stopped */ } cleanup(); resolve(why || null); }
+    };
+    me.abort = () => finish(false); current = me;
     navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(async s => {
       stream = s;
-      if (done) return cleanup();
+      if (done) return s.getTracks().forEach(t => t.stop());
+      if (s.getAudioTracks().every(t => t.readyState === 'ended')) return finish(false, DEAD);
       const mime = pickMime();
       rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       rec.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
@@ -82,7 +103,8 @@ export function record({ onLevel, ctx: shared, maxMs = 8000, quietMs = 900, wait
         if (done) return;
         an.getFloatTimeDomainData(buf);
         let sum = 0; for (const v of buf) sum += v * v;
-        const rms = Math.sqrt(sum / buf.length), now = performance.now();
+        const rms = Math.sqrt(sum / buf.length), now = performance.now(); peak = Math.max(peak, rms);
+        if (!peak && now - t0 > 1200) return finish(false, DEAD);
         if (now - t0 < 300) floor = Math.min(0.05, Math.max(floor, rms * 1.2)); // learn the room for the first moment (gym noise, music)
         const loud = rms > Math.max(0.02, floor * 2.2);
         if (loud) { if (!spoke) spoke = true; lastLoud = now; }
