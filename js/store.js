@@ -142,7 +142,7 @@ export function lastHit(muscle) {
   const ws = lifts();
   for (let i = ws.length - 1; i >= 0; i--) {
     let n = 0;
-    for (const ex of ws[i].exercises) if (exById(ex.exId).primary === muscle) n += doneSets(ex).length;
+    for (const ex of ws[i].exercises) { const e = exById(ex.exId), k = doneSets(ex).length; if (e.primary === muscle) n += k; else if (e.secondary.includes(muscle)) n += k * 0.5; } // helper work counts half, as in weekly volume
     if (n >= 2) return ws[i].start;
   }
   return 0;
