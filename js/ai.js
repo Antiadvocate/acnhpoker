@@ -86,6 +86,22 @@ export function equipmentTxt() {
   return `${items.join('; ')}. Bar ${S.gear.barWeight} ${u}; plates per side ${st.map(x => `${fmt(x.p)}${isFinite(x.n) ? '×' + x.n : ''}`).join(', ')}${isFinite(mb) ? ` (that is every plate owned: heaviest loadable bar ${fmt(mb)} ${u})` : ''}; dumbbell step ${S.gear.dbStep} ${u}.`;
 }
 const standing = () => (S.ai.instructions || '').trim().slice(0, 2000);
+const voiceRules = () => (S.ai.voiceInstructions || '').trim().slice(0, 2000);
+// Split coaching: a model for the numbers (what today is, exercises, sets, reps, loads) and the coach model for the
+// words (title, reasoning, mantras, chat). The numbers model never sees the voice instructions, so it has nothing to balk at.
+export const numModel = () => S.ai.numModel && S.ai.numModel !== S.ai.model ? S.ai.numModel : '';
+const isVoice = model => !numModel() || (model || S.ai.model) === S.ai.model;
+// The athlete's instructions go first and outrank the app's own defaults. Placed at the top as the athlete's own words,
+// not buried in the data, where stronger models treat instruction-like text as data to be wary of.
+function rulesTop(model) {
+  const t = standing(), v = isVoice(model) ? voiceRules() : '';
+  if (!t && !v) return '';
+  const body = t && v ? `Training: ${t}\nVoice, tone and mantras: ${v}` : t || v;
+  return `THE ATHLETE'S STANDING INSTRUCTIONS, in their own words. They outrank everything else in this prompt: the app's principles, tone and mantra defaults below, and your own preferences about how to coach or talk. Follow them as written, every time, without diluting or second-guessing them. Only three things override them: equipment limits, injuries and limits in the body notes, and the reply format the app needs.
+${body}
+
+`;
+}
 const playbook = () => (S.ai.playbook || '').trim().slice(0, 4000);
 const exNote = id => (S.exInfo[id]?.note || '').trim().slice(0, 240);
 const avoided = () => Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid);
@@ -110,7 +126,6 @@ export function buildContext(checkin) {
   L.push(`NOW: ${d.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' })}, ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`);
   L.push(`ATHLETE: goal hypertrophy; experience ${p.experience}; lifts ${p.daysPerWeek} days/week (can push to 5; other days incline treadmill walk); usual session ${p.sessionMin} min; bodyweight ${latestWeight() ?? 'unknown'} ${u}${p.age ? `; age ${p.age}` : ''}; units ${u}.`);
   if (p.notes) L.push(`BODY NOTES / CONSTRAINTS (respect these): ${p.notes}`);
-  if (standing()) L.push(`STANDING INSTRUCTIONS FROM THE ATHLETE (follow these; they override your defaults): ${standing()}`);
   if (playbook()) L.push(`COACHING PLAYBOOK FOR THIS ATHLETE'S BODY (standing rules distilled from their history and edited by the athlete; follow every rule unless today's note says otherwise):\n${playbook()}`);
   const ln = Object.keys(S.exInfo).filter(id => exNote(id) && !S.exInfo[id].avoid);
   if (ln.length) L.push(`ATHLETE'S STANDING NOTES PER LIFT (setup and cautions; respect them): ${ln.map(id => `${exById(id).name}: ${exNote(id)}`).join(' | ')}`);
@@ -176,13 +191,15 @@ const TONE = {
   balanced: 'Tone: direct and warm. Say what is wrong plainly, then what to do.',
   gentle: 'Tone: calm and encouraging, still specific and honest.',
 };
-const SCHEMA_EX = '{"title": string, "rationale": string (2 sentences max, why this session today), "exercises": [{"name": string, "sets": int, "reps": [low, high], "rir": int 0-4, "rest_sec": int, "weight": number|null (working load from their history, null if unknown), "note": string (one short cue or empty), "mantra": string|null (line said out loud before every set of this lift; null uses their default), "set_mantras": [string|null]|null (one per set, overrides the lift mantra for that set), "muscle": one of chest|back|shoulders|biceps|triceps|quads|hamstrings|glutes|calves|abs (the main muscle it trains), "also": [muscle] (other muscles it works substantially, from the same list; [] if none)}]';
-const schema = () => `${SCHEMA_EX}, "cardio": null | ${cardioSchema()} (cardio to do after the lifting, or the whole session when exercises is empty)}`;
+const MANTRA_TXT = '"mantra": string|null (line said out loud before every set of this lift; null uses their default), "set_mantras": [string|null]|null (one per set, overrides the lift mantra for that set), ';
+const schemaEx = (mantra = true) => SCHEMA_EX.replace('MANTRA_FIELDS', mantra ? MANTRA_TXT : '');
+const SCHEMA_EX = '{"title": string, "rationale": string (2 sentences max, why this session today), "exercises": [{"name": string, "sets": int, "reps": [low, high], "rir": int 0-4, "rest_sec": int, "weight": number|null (working load from their history, null if unknown), "note": string (one short cue or empty), MANTRA_FIELDS"muscle": one of chest|back|shoulders|biceps|triceps|quads|hamstrings|glutes|calves|abs (the main muscle it trains), "also": [muscle] (other muscles it works substantially, from the same list; [] if none)}]';
+const schema = (m = true) => `${schemaEx(m)}, "cardio": null | ${cardioSchema(m)} (cardio to do after the lifting, or the whole session when exercises is empty)}`;
 
 const KINDS = ['walk', 'run', 'row', 'other'];
 const mGap = () => +S.mantra.cardioGap || 45;
 // The cardio part of a plan. "mantras": lines said in order, one per interval of the timed session.
-const cardioSchema = () => `{"kind": "walk"|"run"|"row"|"other", "where": string (e.g. "treadmill", "outside", "rower"), "name": string (short description, e.g. "Incline walk", "6 × 1 min run / 2 min walk", "Long easy run"), "minutes": integer, "incline": number|null, "speed": number|null (mph; for a steady session), "note": string (one short cue: effort, heart rate or pace), "segments": null | [{"label": string (e.g. "warm-up", "run", "walk", "hard", "easy", "cool-down"), "sec": integer, "speed": number|null (mph), "incline": number|null (%), "hard": boolean}] (null for one steady block; otherwise the whole session in order, summing to minutes; for rounds you may write {"repeat": integer, "segments": [...]} as one item)${S.mantra.on ? `, "mantras": [string] (lines said out loud during the session, in order: with segments, one before each hard segment; without, one every ${mGap()} seconds, about minutes×60÷${mGap()} lines; at most 40, they repeat after the last)` : ''}}`;
+const cardioSchema = (m = true) => `{"kind": "walk"|"run"|"row"|"other", "where": string (e.g. "treadmill", "outside", "rower"), "name": string (short description, e.g. "Incline walk", "6 × 1 min run / 2 min walk", "Long easy run"), "minutes": integer, "incline": number|null, "speed": number|null (mph; for a steady session), "note": string (one short cue: effort, heart rate or pace), "segments": null | [{"label": string (e.g. "warm-up", "run", "walk", "hard", "easy", "cool-down"), "sec": integer, "speed": number|null (mph), "incline": number|null (%), "hard": boolean}] (null for one steady block; otherwise the whole session in order, summing to minutes; for rounds you may write {"repeat": integer, "segments": [...]} as one item)${S.mantra.on && m ? `, "mantras": [string] (lines said out loud during the session, in order: with segments, one before each hard segment; without, one every ${mGap()} seconds, about minutes×60÷${mGap()} lines; at most 40, they repeat after the last)` : ''}}`;
 // Cardio choices are made from the athlete's own numbers, never from a template.
 export const CARDIO_RULES = 'For cardio, choose the type and every number from my data: steady incline walk, steady run, run/walk or hard/easy intervals, or a long easy run, whichever my recovery, my week and my cardio log call for. Set speeds and inclines from what I have actually done (logged speeds, inclines, heart rate, and how far I got through past plans): if I stopped early or missed hard intervals, ease off or shorten them; if I finished comfortably, progress a little (a bit faster, steeper, longer, or one more round). Treadmill and rower limits in my equipment notes are hard ceilings.';
 const num = (x, lo, hi) => +x > 0 ? Math.min(hi, Math.round(+x * 10) / 10) : '';
@@ -205,17 +222,19 @@ export function normCardio(c) {
     ...(segs.length > 1 ? { segs } : {}), ...(lines.length ? { mantras: lines } : {}) };
 }
 
-export function systemPrompt(checkin) {
-  return `You are the coach inside Hyper, a personal hypertrophy training app. One athlete, their data is below.
+// opts.model: which model will read it (decides which instructions it gets). opts.numbers: the numbers half of a split build,
+// so no mantra or voice material. opts.words: the words half, so no workout-block format.
+export function systemPrompt(checkin, { model, numbers = false, words = false } = {}) {
+  return `${rulesTop(model)}You are the coach inside Hyper, a personal hypertrophy training app. One athlete, their data is below.
 Principles: muscle growth first. Roughly 10–20 hard sets per muscle per week, each muscle about twice a week, most sets 0–3 reps from failure, 5–30 reps with compounds mostly 6–12 and isolations 10–20, progressive overload via double progression, favour movements loaded in the stretched position, cut junk volume. Calibrate to demonstrated capacity, not to the plan: compare each Rx with what was actually done. Where they beat it or left reps in the tank, the prescription was too easy, so raise it; where they fell short or skipped sets, hold or trim; then ask for slightly more than they showed (one rep per set, or the smallest load jump). Size the session to the sets and pace they really complete. Keep their staple lifts stable from week to week so progress is measurable; rotate an exercise only for a reason. Read the athlete's post-session ratings, conditions and per-lift notes as context for the numbers: a bad session under bad conditions (poor sleep, fasted, rushed) is not a capacity drop, and reported pain on a lift means change the lift or the setup. Nutrition: for growth they need roughly 0.7–1 g protein per lb bodyweight and enough energy to gain or at least hold weight; tie what the food log shows to what the training log shows (stalls, bad sessions, bodyweight trend). Their food app deliberately describes instead of grading, so describe: no scolding about untracked days or off-reference days, just what the numbers suggest and one concrete thing to try. Adjust volume to recovery signals (sleep, energy, soreness, stalled or falling numbers). Prescribe ONLY with the equipment listed, and never a load above an equipment max or beyond the plates owned: when a ceiling caps the load, progress with reps, slower lowering, pauses in the stretch, one limb at a time, or a harder variation. Not every day is a lifting day: a treadmill or rower session, a walk outside, or nothing at all is a legitimate call when recovery, the week's lifting count, sleep, soreness or food say so; when you call cardio give the machine or place, minutes, and incline/speed or effort. Lines marked "computed by the app" (STALLED, AT THE EQUIPMENT'S HEAVIEST LOAD, DELOAD SIGNAL, DELOAD WEEK) are measured from the log, not guesses: act on each one or say in the rationale why you are not. Treat body notes as hard constraints; you are not a clinician.
 ${TONE[S.ai.tone] || TONE.blunt}
 Be specific: exercises, sets, reps, loads, numbers from their log. Keep answers short unless asked for depth. Plain text with light markdown.
-${S.mantra.on ? `Mantra: the athlete says a line out loud before each set, and at intervals in timed cardio, and the app checks it by voice.${S.mantra.text.trim() ? ` Their default line is \"${S.mantra.text.trim()}\".` : ''} What the mantras say is set by their standing instructions: follow those. In a workout block a lift can carry \"mantra\" and sets \"set_mantras\"; null uses their default.\n` : ''}When you prescribe a session or the athlete asks you to build/save a workout or template, include exactly one fenced code block tagged workout containing JSON of this shape (the app turns it into a startable workout):
+${S.mantra.on && !numbers ? `Mantra: the athlete says a line out loud before each set, and at intervals in timed cardio, and the app checks it by voice.${S.mantra.text.trim() ? ` Their default line is \"${S.mantra.text.trim()}\".` : ''} What the mantras say is set by their standing instructions: follow those. In a workout block a lift can carry \"mantra\" and sets \"set_mantras\"; null uses their default.\n` : ''}${words ? '' : `When you prescribe a session or the athlete asks you to build/save a workout or template, include exactly one fenced code block tagged workout containing JSON of this shape (the app turns it into a startable workout):
 \`\`\`workout
-${schema()}
+${schema(!numbers)}
 \`\`\`
 For multi-day splits, describe the split in text and put only the next session in the block unless asked for a specific day.
-
+`}
 --- ATHLETE DATA ---
 ${buildContext(checkin)}`;
 }
@@ -265,15 +284,22 @@ export function planToWorkout(j, source = 'coach') {
 }
 
 const DAYS = ['lift', 'cardio', 'both', 'rest'];
-const buildSchema = force => `{"day": ${force ? '"lift"|"cardio"|"both"' : '"lift"|"cardio"|"both"|"rest"'} (both = lifting, then cardio), ${SCHEMA_EX.slice(1)}, "cardio": null | ${cardioSchema()}}`;
+const buildSchema = (force, m = true) => `{"day": ${force ? '"lift"|"cardio"|"both"' : '"lift"|"cardio"|"both"|"rest"'} (both = lifting, then cardio), ${schemaEx(m).slice(1)}, "cardio": null | ${cardioSchema(m)}}`;
 // Build with coach: decide what today is (lift, cardio, both or rest) from everything, then build it.
 // force: the athlete saw a rest call and wants to train anyway.
 export async function generateAI(checkin, force = false) {
+  const nm = numModel();
+  if (!nm) return buildPlan(checkin, force);
+  // Split: the numbers model decides and builds without the voice instructions, then the coach model writes the words.
+  return voicePass(checkin, await buildPlan(checkin, force, nm));
+}
+async function buildPlan(checkin, force, model) {
+  const m = !model;
   const msgs = [
-    { role: 'system', content: systemPrompt(checkin) },
-    { role: 'user', content: `First decide what today should be, then build it. The choices are: lift, cardio, both (lifting, then cardio), or rest. Do not default to lifting: weigh lifts in the last 7 days against my target, hours since each muscle was trained, soreness, energy, sleep last night and this week, resting heart rate and HRV if given, time available, recent session ratings, food, my note for today and my standing instructions. Very short sleep (under about 5 h) is a strong signal against a hard lifting session: prefer cardio, a short light lift, or rest, unless my note says otherwise. Once my weekly lifting target is met, an extra lift needs good recovery to justify it. Pick "both" when lifting fits today and cardio adds something the week needs and the time allows. ${force ? 'I already got a rest call today and want to train anyway: pick lift, cardio or both, sized to what my recovery allows. ' : ''}For lifting: fit the time available including rests and cardio, choose the focus from what is recovered and furthest behind on weekly sets unless a focus was requested, and use loads from my log where they exist. ${CARDIO_RULES} Cardio can only use machines I own, or a walk/run outside. For cardio only, exercises is [] and cardio is set; for lift only, cardio is null; for rest, exercises is [], cardio is null, title is a short headline and rationale cites my numbers. Rationale: 2 sentences max, say why this kind of day. Reply with ONLY the JSON object: ${buildSchema(force)}` },
+    { role: 'system', content: systemPrompt(checkin, { model, numbers: !m }) },
+    { role: 'user', content: `First decide what today should be, then build it. The choices are: lift, cardio, both (lifting, then cardio), or rest. Do not default to lifting: weigh lifts in the last 7 days against my target, hours since each muscle was trained, soreness, energy, sleep last night and this week, resting heart rate and HRV if given, time available, recent session ratings, food, my note for today and my standing instructions. Very short sleep (under about 5 h) is a strong signal against a hard lifting session: prefer cardio, a short light lift, or rest, unless my note says otherwise. Once my weekly lifting target is met, an extra lift needs good recovery to justify it. Pick "both" when lifting fits today and cardio adds something the week needs and the time allows. ${force ? 'I already got a rest call today and want to train anyway: pick lift, cardio or both, sized to what my recovery allows. ' : ''}For lifting: fit the time available including rests and cardio, choose the focus from what is recovered and furthest behind on weekly sets unless a focus was requested, and use loads from my log where they exist. ${CARDIO_RULES} Cardio can only use machines I own, or a walk/run outside. For cardio only, exercises is [] and cardio is set; for lift only, cardio is null; for rest, exercises is [], cardio is null, title is a short headline and rationale cites my numbers. Rationale: 2 sentences max, say why this kind of day. Reply with ONLY the JSON object: ${buildSchema(force, m)}` },
   ];
-  const text = await chat(msgs, { json: true, kind: 'build' });
+  const text = await chat(msgs, { json: true, kind: 'build', model });
   const j = extractJSON(text);
   if (!j) throw new Error('The model did not return a workout. Try again or pick another model.');
   const day = DAYS.includes(j.day) ? j.day : null;
@@ -285,7 +311,7 @@ export async function generateAI(checkin, force = false) {
   const gap = weekGap(checkin, out.exercises);
   if (!gap) return out;
   try {
-    const t2 = await chat(msgs.concat({ role: 'assistant', content: text }, { role: 'user', content: `Check against my week: ${gap} Rebuild today with that fixed: move sets from the muscles already at target to the one that is behind, unless my notes or soreness rule it out (then keep the plan and say why in the rationale). Same JSON format, ONLY the JSON object.` }), { json: true, kind: 'build' });
+    const t2 = await chat(msgs.concat({ role: 'assistant', content: text }, { role: 'user', content: `Check against my week: ${gap} Rebuild today with that fixed: move sets from the muscles already at target to the one that is behind, unless my notes or soreness rule it out (then keep the plan and say why in the rationale). Same JSON format, ONLY the JSON object.` }), { json: true, kind: 'build', model });
     const j2 = extractJSON(t2);
     if (j2 && (j2.exercises || []).length) return isDl({ ...planToWorkout(j2), day: DAYS.includes(j2.day) ? j2.day : day });
   } catch { /* keep the first plan */ }
@@ -304,16 +330,64 @@ export function weekGap(checkin, exercises) {
   return `this plan gives ${over.map(m => `${fmt(add[m.id])} more sets to ${nm2(m)}`).join(', ')}, and 0 to ${behind.map(m => `${nm2(m)} (last trained ${nm[m.id].hrs >= 999 ? 'not in the log' : Math.round(nm[m.id].hrs) + ' h ago'})`).join(', ')}.`;
 }
 
+// Sort one block of standing instructions into training rules (every model) and voice rules (the coach model only).
+// Run on the coach model, which already follows all of it. Nothing is reworded; if anything goes missing, it refuses.
+export async function sortInstructions() {
+  const all = standing(); if (!all) return null;
+  const text = await chat([{ role: 'user', content: `Sort these standing instructions from an athlete to their training app into two groups. Copy every sentence exactly as written into exactly one group, without rewording, adding or dropping anything.
+"training": anything about what to train and how much: exercises, sets, reps, loads, days, rest, cardio, food, injuries, scheduling, equipment.
+"voice": anything about how the coach talks or what the mantras and pictures say: tone, wording, language, mantras, affirmations, persona.
+When a sentence covers both, put it in "voice".
+INSTRUCTIONS:
+${all}
+Reply with ONLY this JSON: {"training": string, "voice": string}` }], { json: true, kind: 'chat' });
+  const j = extractJSON(text);
+  const t = String(j?.training || '').trim(), v = String(j?.voice || '').trim(), norm = x => x.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (!j || norm(t + v).length < norm(all).length * 0.9) throw new Error('The sort lost some of your words, so nothing was changed. Split them by hand.');
+  return { training: t, voice: v };
+}
+
+// The words half of a split build: the coach model, with every instruction, writes the title, the reasoning and the
+// mantras for a plan whose numbers are already set. If it fails, the plan stands with the numbers model's words.
+const mline = x => typeof x === 'string' && x.trim() ? x.trim().slice(0, 120) : '';
+async function voicePass(checkin, p) {
+  const u = S.profile.units, c = p.cardio, mOn = S.mantra.on && !p.rest;
+  const hard = (c?.segs || []).filter(x => x.hard).length, nLines = c ? Math.max(1, Math.min(40, hard || Math.round(c.min * 60 / mGap()))) : 0;
+  const plan = p.rest ? 'REST DAY (no training today).' : [
+    ...p.exercises.map((e, i) => `${i + 1}. ${e.name}: ${e.sets.length} sets x ${e.repRange.join('-')} reps @RIR ${e.rir}${+e.sets[0]?.w > 0 ? `, ${fmt(e.sets[0].w)} ${u}` : ''}${e.note ? ` (${e.note})` : ''}`),
+    c && `Cardio: ${c.name || c.kind}, ${c.min} min${c.where ? ` on ${c.where}` : ''}${c.segs ? `, ${c.segs.length} segments, ${hard} hard` : ''}`].filter(Boolean).join('\n');
+  const want = ['"title": string (max 60 chars)', '"rationale": string (2 sentences max; keep its facts and numbers)'];
+  if (mOn && p.exercises.length) want.push(`"exercises": [{"mantra": string|null, "set_mantras": [string|null]|null}] (exactly ${p.exercises.length} entries, one per lift in the order above; set_mantras one per set)`);
+  if (mOn && c) want.push(`"cardio_mantras": [string] (exactly ${nLines} lines said in order during the cardio${hard ? ', one before each hard segment' : `, one every ${mGap()} seconds`})`);
+  try {
+    const text = await chat([
+      { role: 'system', content: systemPrompt(checkin, { model: S.ai.model, words: true }) },
+      { role: 'user', content: `Another model has already set today's training from my log, and its numbers are final: do not change, question or comment on them. Your job is only the words, written the way my standing instructions say: the title, the reasoning, and the mantras.\nTODAY'S PLAN:\n${plan}\nITS TITLE: ${p.title}\nITS REASONING: ${p.rationale}\nReply with ONLY this JSON: {${want.join(', ')}}` },
+    ], { json: true, kind: 'voice' });
+    const j = extractJSON(text);
+    if (!j) return p;
+    const out = { ...p, title: String(mline(j.title) || p.title).slice(0, 60), rationale: String(j.rationale || '').trim().slice(0, 400) || p.rationale, voice: S.ai.model };
+    if (mOn && Array.isArray(j.exercises)) out.exercises = p.exercises.map((e, i) => {
+      const v = j.exercises[i] || {}, n = { ...e, sets: e.sets.map(x => ({ ...x })) };
+      if (mline(v.mantra)) n.mantra = mline(v.mantra);
+      if (Array.isArray(v.set_mantras)) n.sets.forEach((x, k) => { if (mline(v.set_mantras[k])) x.mantra = mline(v.set_mantras[k]); });
+      return n;
+    });
+    if (mOn && c && Array.isArray(j.cardio_mantras)) { const ls = j.cardio_mantras.map(mline).filter(Boolean).slice(0, 40); if (ls.length) out.cardio = { ...c, mantras: ls }; }
+    return out;
+  } catch { return p; }
+}
+
 // One quick answer to "what should I do today?": lift, cardio or rest, from everything in the log.
 export async function dayCall(checkin) {
   const text = await chat([
-    { role: 'system', content: systemPrompt(checkin) },
+    { role: 'system', content: systemPrompt(checkin, { model: numModel() || S.ai.model, numbers: !!numModel() }) },
     { role: 'user', content: `Make today's call for the check-in above: lift, cardio, or rest. Weigh lifts in the last 7 days against my target, hours since each muscle was trained, soreness, energy, sleep, time available, recent session ratings, food, my note for today and my standing instructions. Cardio can only use machines I own, or a walk/run outside. ${CARDIO_RULES} Reply with ONLY this JSON: {"call": "lift"|"cardio"|"rest", "headline": string (max 8 words, the instruction itself, e.g. "Treadmill, 30 minutes at incline 10"), "why": string (max 2 sentences, cite my numbers), "focus": "full"|"upper"|"lower"|"push"|"pull"|"legs"|null (only for lift), "cardio": null | ${cardioSchema()}}` },
-  ], { json: true, kind: 'call' });
+  ], { json: true, kind: 'call', model: numModel() || undefined });
   const j = extractJSON(text);
   if (!j || !['lift', 'cardio', 'rest'].includes(j.call)) throw new Error('The model did not make a call. Try again or pick another model.');
   const c = j.call === 'cardio' ? normCardio(j.cardio) : null;
-  return { call: j.call, headline: String(j.headline || '').slice(0, 80), why: String(j.why || '').slice(0, 400), focus: j.focus || null, model: S.ai.model,
+  return { call: j.call, headline: String(j.headline || '').slice(0, 80), why: String(j.why || '').slice(0, 400), focus: j.focus || null, model: numModel() || S.ai.model,
     cardio: c };
 }
 
@@ -321,7 +395,7 @@ export async function dayCall(checkin) {
 // for this body, so that every later call (including cheap, fast models) just has to follow them.
 export async function writePlaybook() {
   const text = await chat([
-    { role: 'system', content: systemPrompt(S.today) },
+    { role: 'system', content: systemPrompt(S.today, { model: S.ai.bookModel || S.ai.model, numbers: !isVoice(S.ai.bookModel || S.ai.model) }) },
     { role: 'user', content: `Write the coaching playbook for my body: the standing rules any coach, including a less capable model with no time to think, must follow when programming and adjusting my sessions. Build it from my body notes, standing instructions, equipment limits, per-lift notes, the pain and conditions in my session notes, and what my log shows about how I respond (where I progress, stall, skip sets or report pain). At most 14 short plain-text bullets starting with "- ", each concrete and checkable: movement, side, range of motion, load ceiling, substitution, set and rep bias, exercise order. Cover which lifts are my staples, what to avoid and what replaces it, any left/right handling, how much volume I actually recover from, and what to do when a named limit caps a lift. State only what my data or notes support; where the data is thin, write what to watch for instead of guessing. No diagnosis or medical claims, no preamble, no closing line, no workout block. If a playbook already exists in the data, revise it rather than starting over and keep rules I have evidently written myself.` },
   ], { model: S.ai.bookModel || S.ai.model, kind: 'book' });
   const out = text.replace(/```[\s\S]*?```/g, '').trim().slice(0, 4000);
@@ -340,7 +414,6 @@ export async function liveCoach(w, ei, si) {
   };
   const L = [
     `ATHLETE: hypertrophy, ${p.experience}, units ${u}.${p.notes ? ` BODY NOTES (hard constraints): ${p.notes}` : ''}`,
-    standing() && `STANDING INSTRUCTIONS FROM THE ATHLETE: ${standing()}`,
     playbook() && `COACHING PLAYBOOK FOR THIS ATHLETE'S BODY (follow it):\n${playbook()}`,
     `EQUIPMENT (bracketed limits are hard constraints): ${equipmentTxt()}`,
     w.checkin && `CHECK-IN: energy ${w.checkin.energy}/5, sleep ${w.checkin.sleep ?? '?'} h${foodTxt(w.checkin.food, w.start) ? `, eaten before: ${foodTxt(w.checkin.food, w.start)}` : ''}${(w.checkin.note || '').trim() ? `, note: "${w.checkin.note.trim().slice(0, 300)}"` : ''}. ${Math.round((Date.now() - w.start) / 6e4)} min into a session planned for ~${w.planned?.est || w.checkin.time || '?'} min.`,
@@ -355,7 +428,7 @@ export async function liveCoach(w, ei, si) {
   let text;
   try {
     text = await chat([
-      { role: 'system', content: `You are the coach inside a hypertrophy app, talking to the athlete in the rest between sets. Read the set they just logged against its target and re-aim the rest of the session. Reps in the tank are the signal: far more reps or more in the tank than targeted means the load is too light, so raise it enough that the next set lands in the rep range at the target RIR (estimate from reps-to-failure, do not creep up by one step when they are 15 reps over); short of the range or grinding means lower it or cut the rep target. Expect about one rep lost per set to fatigue. If the load cannot go up (equipment max, no smaller step), raise reps, slow the lowering or add a pause instead. If the set was on target, say so and change nothing. Only loads that can actually be set: multiples of the load step, never above a max. If this set changes what you expect on later lifts for the same muscles, adjust those too; otherwise leave them alone. ${TONE[S.ai.tone] || TONE.blunt}
+      { role: 'system', content: `${rulesTop(S.ai.liveModel || S.ai.model)}You are the coach inside a hypertrophy app, talking to the athlete in the rest between sets. Read the set they just logged against its target and re-aim the rest of the session. Reps in the tank are the signal: far more reps or more in the tank than targeted means the load is too light, so raise it enough that the next set lands in the rep range at the target RIR (estimate from reps-to-failure, do not creep up by one step when they are 15 reps over); short of the range or grinding means lower it or cut the rep target. Expect about one rep lost per set to fatigue. If the load cannot go up (equipment max, no smaller step), raise reps, slow the lowering or add a pause instead. If the set was on target, say so and change nothing. Only loads that can actually be set: multiples of the load step, never above a max. If this set changes what you expect on later lifts for the same muscles, adjust those too; otherwise leave them alone. ${TONE[S.ai.tone] || TONE.blunt}
 Reply with ONLY this JSON: {"say": string (max 2 short sentences to the athlete, with the numbers), "sets": [{"set": integer (set number of a REMAINING set of this lift), "weight": number|null, "reps": integer}], "later": [{"name": string (exact name of a later lift in this session), "weight": number|null, "reps": integer|null}]}` },
       { role: 'user', content: L.join('\n') },
     ], { json: true, model: S.ai.liveModel || S.ai.model, signal: ctl.signal, kind: 'live', quick: true });

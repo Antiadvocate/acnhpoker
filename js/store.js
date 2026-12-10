@@ -19,7 +19,7 @@ function defaults() {
     gear: { barWeight: 45, ezWeight: 25, plates: '45,35,25,10,5,2.5', dbStep: 5 },
     barPref: {},          // exId → 'oly' | 'ez'
     equipInfo: {},        // equipment id → { max, note }: load ceilings and quirks the coach must respect
-    ai: { key: '', model: 'anthropic/claude-sonnet-5.5', tone: 'blunt', instructions: '', live: 'button', liveModel: '', playbook: '', playbookAt: 0, bookModel: '', spend: {} },
+    ai: { key: '', model: 'anthropic/claude-sonnet-5.5', tone: 'blunt', instructions: '', live: 'button', liveModel: '', numModel: '', voiceInstructions: '', playbook: '', playbookAt: 0, bookModel: '', spend: {} },
     mantra: { on: true, text: 'I will do this', auto: true, model: '', imgs: [], echo: true, gap: 5, cardioGap: 45, voice: 'i' }, // line said out loud before each set; set/lift mantras from the coach override it
     exInfo: {},           // exercise id → { note, avoid, muscles: {primary, secondary} }: setup notes, lifts ruled out, your muscle corrections
     today: null,          // today's check-in

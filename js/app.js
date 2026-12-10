@@ -1,7 +1,7 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
 import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps, setMuscles } from './store.js';
 import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups, progression, liveAdjust, offTarget } from './engine.js';
-import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
+import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook, numModel, sortInstructions } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
 import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
@@ -614,7 +614,7 @@ function vCoach() {
   <div class="composer"><textarea id="msg" rows="1" data-bind="ui.msg" placeholder="Ask your coach…">${esc(ui.msg)}</textarea><button class="btn primary" data-a="send" ${ui.busy ? 'disabled' : ''}>Send</button></div>`;
 }
 
-const SPEND = { chat: 'chat', build: 'session builds', call: 'daily calls', live: 'set-by-set', book: 'playbook', vision: 'screenshots', mantra: 'mantras' };
+const SPEND = { chat: 'chat', build: 'session builds', call: 'daily calls', live: 'set-by-set', book: 'playbook', vision: 'screenshots', mantra: 'mantras', voice: 'words and mantras' };
 function spendTxt() {
   const e = Object.entries(S.ai.spend || {}).filter(([, v]) => v.n), usd = v => v < 0.01 ? `${(v * 100).toFixed(2)}¢` : `$${v.toFixed(2)}`;
   if (!e.length) return '';
@@ -635,9 +635,13 @@ function vYou() {
   <section class="card"><h2>Coach</h2>
     <label class="field"><span>OpenRouter API key</span><input type="password" autocomplete="off" data-bind="ai.key" value="${esc(S.ai.key)}" placeholder="sk-or-…"></label>
     ${nutritionKey() && !S.ai.key ? '<button class="btn wide" data-a="keyBorrow">Use the key from my Nutrition app</button>' : ''}<p class="muted small">Stored only in this browser and sent only to openrouter.ai. Get one at openrouter.ai/keys.</p>
-    <div class="field"><span>Model</span><button class="item boxed" data-a="modelSheet"><div><b>${esc(S.ai.model)}</b><span class="muted small">Tap to browse every model on OpenRouter</span></div><span class="chev">›</span></button></div>
+    <div class="field"><span>${numModel() ? 'Coach model: the words' : 'Model'}</span><button class="item boxed" data-a="modelSheet"><div><b>${esc(S.ai.model)}</b><span class="muted small">${numModel() ? 'Chat, debriefs, titles, reasoning and every mantra. Reads all your instructions.' : 'Tap to browse every model on OpenRouter'}</span></div><span class="chev">›</span></button></div>
+    <div class="field"><span>Model for the numbers</span><button class="item boxed" data-a="modelSheet" data-for="numModel"><div><b>${esc(S.ai.numModel || 'Same as the coach')}</b><span class="muted small">${numModel() ? 'Decides lift, cardio or rest and sets every exercise, set, rep and weight. It only sees your training instructions, then the coach model writes the words.' : 'Pick a stronger model here to have it set the training while the coach model above writes the words and mantras.'}</span></div><span class="chev">›</span></button></div>
     <div class="field"><span>Tone</span>${chips('ai.tone', [['blunt', 'Blunt'], ['balanced', 'Balanced'], ['gentle', 'Gentle']], S.ai.tone)}</div>
-    <label class="field"><span>Standing instructions for the coach</span><textarea data-bind="ai.instructions" rows="4" placeholder="Anything it should always do or never do: no back squats, always start with legs, I train fasted in the morning, keep sessions under 12 sets, superset arms…">${esc(S.ai.instructions)}</textarea></label>
+    <div class="muted small">Your instructions go first in every call and outrank the app's own defaults, except equipment limits, body notes and the reply format.</div>
+    <label class="field"><span>${numModel() || S.ai.voiceInstructions ? 'Training instructions (every model reads these)' : 'Standing instructions for the coach'}</span><textarea data-bind="ai.instructions" rows="4" placeholder="Anything it should always do or never do: no back squats, always start with legs, I train fasted in the morning, keep sessions under 12 sets, superset arms…">${esc(S.ai.instructions)}</textarea></label>
+    ${numModel() || S.ai.voiceInstructions ? `<label class="field"><span>Voice instructions: tone, wording, mantras (only the coach model reads these)</span><textarea data-bind="ai.voiceInstructions" rows="4" placeholder="How it talks to you and what the mantras say">${esc(S.ai.voiceInstructions)}</textarea></label>` : ''}
+    ${numModel() && S.ai.instructions.trim() ? `<button class="btn wide" data-a="instrSort" ${ui.sorting ? 'disabled' : ''}>${ui.sorting ? '<span class="spin"></span> Sorting…' : 'Sort my instructions into the two boxes'}</button>` : ''}
     <div class="field"><span>Set-by-set coaching</span>${chips('ai.live', LIVE, S.ai.live)}<span class="muted small">After a set, the coach reads what you did against the target and re-aims the remaining sets. Automatic only speaks up when a set lands off target. You can flip this mid-workout too.</span></div>
     <div class="field"><span>Playbook for your body</span><textarea data-bind="ai.playbook" rows="${S.ai.playbook ? 10 : 3}" placeholder="The standing rules for coaching you: what to avoid and what replaces it, left/right handling, staples, how much volume you recover from. Write it yourself, or have your best model write it from your log, then edit it.">${esc(S.ai.playbook)}</textarea>
       <button class="btn wide" data-a="bookWrite" ${ui.booking ? 'disabled' : ''}>${ui.booking ? '<span class="spin"></span> Reading your whole log…' : S.ai.playbook.trim() ? 'Revise it from my log' : 'Write it from my log'}</button>
@@ -851,7 +855,7 @@ async function modelSheet(el) {
   const sorts = { name: (a, b) => a.name.localeCompare(b.name), cheap: (a, b) => (a.pin + a.pout) - (b.pin + b.pout), pricey: (a, b) => (b.pin + b.pout) - (a.pin + a.pout), new: (a, b) => b.created - a.created };
   const ms = [...ui.models].sort(sorts[ui.modelSort]);
   const price = m => m.pin + m.pout === 0 ? 'free' : `$${fmt(m.pin)} in · $${fmt(m.pout)} out /M`;
-  openSheet(`<h2>${({ liveModel: 'Model for set-by-set', bookModel: 'Model that writes the playbook' })[key] || 'Pick a model'}</h2><input data-filter=".pk" placeholder="Search ${ms.length} models" autocomplete="off">
+  openSheet(`<h2>${({ liveModel: 'Model for set-by-set', bookModel: 'Model that writes the playbook', numModel: 'Model for the numbers' })[key] || 'Pick a model'}</h2><input data-filter=".pk" placeholder="Search ${ms.length} models" autocomplete="off">
   <div class="chips">${[['name', 'A–Z'], ['new', 'Newest'], ['cheap', 'Cheapest'], ['pricey', 'Priciest']].map(([v, l]) => `<button class="chip sm ${ui.modelSort === v ? 'on' : ''}" data-a="modelSort" data-v="${v}">${l}</button>`).join('')}</div>
   <div class="list scroll tall">${key !== 'model' ? `<button class="item ${S.ai[key] ? '' : 'sel'}" data-a="modelPick" data-id=""><div><b>Same as the coach</b><span class="muted small">${esc(S.ai.model)}</span></div>${S.ai[key] ? '' : '<span class="tag on">Current</span>'}</button>` : ''}${ms.map(m => `<button class="item pk ${m.id === S.ai[key] ? 'sel' : ''}" data-a="modelPick" data-id="${esc(m.id)}" data-s="${esc((m.name + ' ' + m.id).toLowerCase())}"><div><b>${esc(m.name)}</b><span class="muted small">${esc(m.id)}</span><span class="muted small">${price(m)} · ${Math.round(m.ctx / 1000)}k context</span></div>${m.id === S.ai[key] ? '<span class="tag on">Current</span>' : ''}</button>`).join('')}</div>`);
 }
@@ -941,6 +945,14 @@ const A = {
   },
   startDraft() { const d = S.draft; S.draft = null; startPlan(d); },
   draftTpl() { S.templates.push(planToTpl(S.draft)); save(); render(); toast('Saved to templates'); },
+  async instrSort() {
+    if (ui.sorting) return; ui.sorting = true; render();
+    try {
+      const r = await sortInstructions();
+      if (r) { S.ai.instructionsBefore = S.ai.instructions; S.ai.instructions = r.training; S.ai.voiceInstructions = [S.ai.voiceInstructions.trim(), r.voice].filter(Boolean).join('\n'); save(); toast('Sorted into training and voice. Check both boxes.'); }
+    } catch (e) { toast(e.message); }
+    ui.sorting = false; render();
+  },
   draftDrop() { S.draft = null; save(); render(); },
   emptyStart() { startWorkout({ title: 'Workout', exercises: [] }); },
   // templates
@@ -1046,7 +1058,7 @@ const A = {
   keyBorrow() { S.ai.key = nutritionKey(); save(); closeSheet(); render(); toast('Coach connected with your Nutrition key'); },
   keySave() { S.ai.key = S.ai.key.trim(); save(); closeSheet(); render(); toast(S.ai.key ? 'Coach connected' : 'No key saved'); },
   modelSort(el) { ui.modelSort = el.dataset.v; modelSheet(); },
-  modelPick(el) { const k = ui.modelFor || 'model'; S.ai[k] = el.dataset.id; save(); closeSheet(); render(); toast(({ liveModel: 'Set-by-set runs on ', bookModel: 'Playbook is written by ' }[k] || 'Coach is now ') + (el.dataset.id.split('/').pop() || 'the coach model')); },
+  modelPick(el) { const k = ui.modelFor || 'model'; S.ai[k] = el.dataset.id; save(); closeSheet(); render(); if (k === 'numModel' && numModel() && S.ai.instructions.trim() && !S.ai.voiceInstructions.trim()) A.instrSort(); toast(({ liveModel: 'Set-by-set runs on ', bookModel: 'Playbook is written by ', numModel: 'Numbers come from ' }[k] || 'Coach is now ') + (el.dataset.id.split('/').pop() || 'the coach model')); },
   // data
   async exportData() { S.lastBackup = Date.now(); save(); if (ui.tab === 'today') render();
     if (isNative) { try { await shareFile(`hyper-backup-${dayKey()}.json`, JSON.stringify(exportState())); } catch (e) { if (!/cancel/i.test(e.message || '')) toast(e.message || 'Could not share the backup', 5000); } return; }
