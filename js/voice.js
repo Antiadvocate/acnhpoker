@@ -49,3 +49,51 @@ export function loopClip(buffer, ctx, gapSec = 5) {
   play();
   return () => { live = false; clearTimeout(timer); try { node?.stop(); } catch { /* already ended */ } };
 }
+
+// ---------- playback through an <audio> element ----------
+// Web Audio is suspended the moment the app goes to the background; a media element keeps playing
+// (the iPhone build declares background audio). The clip and its gap are baked into one looping file,
+// so the loop needs no timers while the app is in the background.
+function wav(chans, rate) {
+  const n = chans[0].length, b = new DataView(new ArrayBuffer(44 + n * 2)), str = (o, s) => [...s].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); b.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+  b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); str(36, 'data'); b.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, chans[0][i])) * 0x7fff, true);
+  return new Blob([b], { type: 'audio/wav' });
+}
+const els = {};
+const el = k => els[k] || (els[k] = Object.assign(new Audio(), { preload: 'auto', playsInline: true }));
+const SILENT = () => URL.createObjectURL(wav([new Float32Array(2400)], 24000));
+// A browser only lets a media element play after a tap has played it once; call from a tap.
+export function unlockAudio() {
+  for (const k of ['echo', 'chime']) { const a = el(k); if (a.dataset.ok) continue; a.dataset.ok = 1; a.src = SILENT(); a.play().then(() => a.pause()).catch(() => { delete a.dataset.ok; }); }
+}
+// Loops buffer + gapSec of silence. Returns { stop, first } where first resolves when the first
+// playthrough of the words has ended. Falls back to Web Audio if the element is refused.
+export async function echoPlayer(buffer, ctx, gapSec = 5) {
+  const rate = buffer.sampleRate, words = buffer.getChannelData(0), out = new Float32Array(words.length + Math.round(gapSec * rate));
+  out.set(words);
+  const a = el('echo'), url = URL.createObjectURL(wav([out], rate)), dur = buffer.duration * 1000;
+  a.pause(); if (a.src.startsWith('blob:')) URL.revokeObjectURL(a.src);
+  a.src = url; a.loop = true; a.currentTime = 0;
+  try { await a.play(); }
+  catch { const stop = loopClip(buffer, ctx, gapSec); return { stop, first: new Promise(r => setTimeout(r, dur)) }; }
+  let done = false;
+  return { stop: () => { if (done) return; done = true; a.pause(); a.loop = false; }, first: new Promise(r => setTimeout(r, dur + 80)) };
+}
+// Three short tones, through a media element so it is heard with the app in the background too.
+let chimeUrl = '';
+export function chime(ctx) {
+  const rate = 24000;
+  if (!chimeUrl) {
+    const d = new Float32Array(Math.round(rate * 0.7));
+    for (const t0 of [0, 0.22, 0.44]) for (let i = 0; i < rate * 0.18; i++) { const t = i / rate; d[Math.round(t0 * rate) + i] += Math.sin(2 * Math.PI * 880 * t) * 0.3 * Math.exp(-t * 18); }
+    chimeUrl = URL.createObjectURL(wav([d], rate));
+  }
+  const a = el('chime'); a.loop = false; a.src = chimeUrl; a.currentTime = 0;
+  return a.play().then(() => true).catch(() => {
+    if (!ctx) return false; // fall back to Web Audio (foreground only)
+    [0, 0.22, 0.44].forEach(t => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 880; o.connect(g); g.connect(ctx.destination); g.gain.setValueAtTime(0.25, ctx.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.18); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.2); });
+    return true;
+  });
+}

@@ -6,7 +6,7 @@ import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
 import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
 import { mantraFor, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
-import { cleanClip, loopClip } from './voice.js';
+import { cleanClip, echoPlayer, chime, unlockAudio } from './voice.js';
 import { addPhotos, loadPhoto, photoUrl, removePhoto, randomPhoto } from './photos.js';
 import { syncNutrition, importNutritionBackup, nutritionKey, nutritionView, NUTRITION_URL } from './nutrition.js';
 
@@ -239,7 +239,13 @@ function mantraBox(e, ei, si) {
   return `<div class="mantra ${m.phase}">${body}</div>`;
 }
 // Full-frame picture while you say it: one of your mantra photos, a new random one each set.
-const FRAME = new Set(['listening', 'checking', 'miss', 'error', 'ok']);
+const FRAME = new Set(['listening', 'checking', 'miss', 'error', 'ok', 'fade']);
+// Once it's heard: the words go, the picture stays through one playback of your voice, then fades out.
+const HOLD_MAX = 9000, FADE_MS = 1400;
+async function holdThenFade(first, set, still) {
+  await Promise.race([first || new Promise(r => setTimeout(r, 1600)), new Promise(r => setTimeout(r, HOLD_MAX))]);
+  if (!still()) return; set('fade'); await new Promise(r => setTimeout(r, FADE_MS));
+}
 function frameHtml() {
   const m = ui.mg, e = m && S.active?.exercises[m.ei], s = e?.sets[m.si];
   if (!s || !s.img || !FRAME.has(m.phase)) return '';
@@ -277,8 +283,9 @@ async function listenFor(ei, si) {
     if (S.active?.id !== id || s.said) return;
     if (!matches(heard, line)) return set('miss', { heard });
     s.said = heard.slice(0, 120); save(); navigator.vibrate?.(60);
-    if (S.mantra.echo) startEcho(clip, () => S.active?.id !== id || s.done || ui.view !== 'workout');
-    if (s.img) { set('ok'); await new Promise(r => setTimeout(r, 900)); } else toast('Heard it. Go.', 1600);
+    if (s.img) set('ok'); else toast('Heard it. Go.', 1600);
+    const first = S.mantra.echo ? startEcho(clip, () => S.active?.id !== id || s.done || ui.view !== 'workout') : null;
+    if (s.img) await holdThenFade(first, set, () => ui.mg?.si === si && ui.mg.ei === ei);
     if (ui.mg?.si === si && ui.mg.ei === ei) ui.mg = null;
     if (S.active?.id === id) render();
   } catch (err) { if (S.active?.id === id) set('error', { err: err.message }); }
@@ -287,12 +294,16 @@ async function listenFor(ei, si) {
 let echo = null;
 function stopEcho() { echo?.stop?.(); echo = null; }
 // stale(): true once the echo should stop (the set was ticked off, the session ended…).
+// Resolves when the first playback of the words has ended.
 async function startEcho(clip, stale) {
   stopEcho(); ensureAudio(); if (!actx) return;
   const mine = echo = { stale };
   try {
     const buf = await cleanClip(clip.blob, actx);
-    if (echo === mine && !stale()) mine.stop = loopClip(buf, actx, +S.mantra.gap || 5);
+    if (echo !== mine || stale()) return;
+    const p = await echoPlayer(buf, actx, +S.mantra.gap || 5);
+    if (echo !== mine || stale()) return p.stop();
+    mine.stop = p.stop; return p.first;
   } catch (err) { console.warn('echo', err); }
 }
 const echoStale = () => echo && (echo.stale() || !S.mantra.echo);
@@ -400,6 +411,7 @@ async function promptCardio() {
   stopEcho(); ensureAudio(); c.line = cLine(c); c.curHk = hardList(c).length ? nextDue(c).k : null;
   ui.cm = { phase: 'listening' };
   if (S.mantra.imgs.length) { c.img = randomPhoto(); await loadPhoto(c.img); }
+  paintCframe(); beep(); await new Promise(r => setTimeout(r, 750)); // heard, not just seen; then the mic opens
   cardioAttempt(c.id);
 }
 async function cardioAttempt(id) {
@@ -415,9 +427,10 @@ async function cardioAttempt(id) {
       set('checking'); heard = await transcribe(clip); if (!live()) return;
       if (matches(heard, S.activeCardio.line || cLine(S.activeCardio))) {
         const c = S.activeCardio; c.said++; mantraDone(c); save(); navigator.vibrate?.(60);
-        if (S.mantra.echo) startEcho(clip, () => S.activeCardio?.id !== id || !!S.activeCardio.end);
-        set('ok'); await new Promise(r => setTimeout(r, 900));
-        if (ui.cm?.phase === 'ok') ui.cm = null;
+        set('ok');
+        const first = S.mantra.echo ? startEcho(clip, () => S.activeCardio?.id !== id || !!S.activeCardio.end) : null;
+        await holdThenFade(first, set, () => ui.cm?.phase === 'ok');
+        if (ui.cm && /ok|fade/.test(ui.cm.phase)) ui.cm = null;
         paintCframe(); if (ui.view === 'cardio') render(); return;
       }
     }
@@ -427,7 +440,7 @@ async function cardioAttempt(id) {
 // Leaving the app mid-session: lock-screen alerts for each segment change and each mantra, until the app is back.
 function cardioAway(hidden) {
   const c = S.activeCardio;
-  if (hidden && c && ui.cm && ui.cm.phase !== 'ok') { cancelListen(); ui.cm = null; paintCframe(); } // the phone stops the mic in the background; ask afresh on return
+  if (hidden && c && ui.cm && !/ok|fade/.test(ui.cm.phase)) { cancelListen(); ui.cm = null; paintCframe(); } // the phone stops the mic in the background; ask afresh on return
   if (!hidden || !c || c.end) return cardioAlerts([]);
   const now = Date.now(), list = [], name = c.plan?.name || CKIND[c.kind];
   const s = cSegs(c);
@@ -460,6 +473,7 @@ function cardioTick() {
   const left = (c.next - Date.now()) / 1000, span = hardList(c).length ? Math.max(30, LEAD + 20) : cGap();
   if (n) n.textContent = ui.cm ? 'Say it now' : `Next mantra in ${clock(Math.max(0, left))}${hardList(c).length ? ' · before the next hard interval' : ''}`;
   if (bar) bar.style.width = Math.max(0, Math.min(100, (1 - left / span) * 100)) + '%';
+  if (left <= 0 && document.visibilityState !== 'visible' && c.chimed !== c.next) { c.chimed = c.next; beep(); }
   if (left <= 0 && !ui.cm && ui.view === 'cardio' && document.visibilityState === 'visible' && !$('#sheet').classList.contains('on')) promptCardio();
 }
 
@@ -643,11 +657,8 @@ function closeSheet() { $('#sheet').classList.remove('on'); $('#sheet').innerHTM
 // ================= timer / audio =================
 let actx;
 function ensureAudio() { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch { /* no audio */ } }
-function beep() {
-  navigator.vibrate?.([200, 100, 200]);
-  if (!actx) return;
-  [0, 0.22, 0.44].forEach(t => { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 880; o.connect(g); g.connect(actx.destination); g.gain.setValueAtTime(0.25, actx.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + t + 0.18); o.start(actx.currentTime + t); o.stop(actx.currentTime + t + 0.2); });
-}
+function beep() { navigator.vibrate?.([200, 100, 200]); chime(actx); }
+document.addEventListener('pointerdown', unlockAudio, { capture: true });
 function tick() {
   if (echoStale()) stopEcho();
   cardioTick();
