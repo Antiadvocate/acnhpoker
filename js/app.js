@@ -6,6 +6,7 @@ import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
 import { isNative, BUILD, restAlert, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
 import { mantraFor, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
+import { cleanClip, loopClip } from './voice.js';
 import { addPhotos, loadPhoto, photoUrl, removePhoto, randomPhoto } from './photos.js';
 import { syncNutrition, importNutritionBackup, nutritionKey, nutritionView, NUTRITION_URL } from './nutrition.js';
 
@@ -256,6 +257,7 @@ function paintMantra(ei) {
 async function listenFor(ei, si) {
   const w = S.active, e = w?.exercises[ei], s = e?.sets[si];
   if (!needsMantra(e, s) || listening()) return;
+  stopEcho();
   const id = w.id, line = mantraFor(e, s), set = (phase, x = {}) => { ui.mg = { ei, si, phase, ...x }; paintMantra(ei); };
   if (S.mantra.imgs.length && !S.mantra.imgs.includes(s.img)) { s.img = randomPhoto(); await loadPhoto(s.img); }
   if (!S.ai.key) return set('error', { err: 'Add your OpenRouter key under You to check it by voice' });
@@ -269,11 +271,24 @@ async function listenFor(ei, si) {
     if (S.active?.id !== id || s.said) return;
     if (!matches(heard, line)) return set('miss', { heard });
     s.said = heard.slice(0, 120); save(); navigator.vibrate?.(60);
+    if (S.mantra.echo) startEcho(clip, id, e, s);
     if (s.img) { set('ok'); await new Promise(r => setTimeout(r, 900)); } else toast('Heard it. Go.', 1600);
     if (ui.mg?.si === si && ui.mg.ei === ei) ui.mg = null;
     if (S.active?.id === id) render();
   } catch (err) { if (S.active?.id === id) set('error', { err: err.message }); }
 }
+// Echo: the clip that just passed, cleaned of room noise, replayed every few seconds until that set is ticked off.
+let echo = null;
+function stopEcho() { echo?.stop?.(); echo = null; }
+async function startEcho(clip, id, e, s) {
+  stopEcho(); ensureAudio(); if (!actx) return;
+  const mine = echo = { id, s };
+  try {
+    const buf = await cleanClip(clip.blob, actx);
+    if (echo === mine && !s.done && S.active?.id === id) mine.stop = loopClip(buf, actx, +S.mantra.gap || 5);
+  } catch (err) { console.warn('echo', err); }
+}
+const echoStale = () => echo && (!S.active || S.active.id !== echo.id || echo.s.done || ui.view !== 'workout' || !S.mantra.echo);
 // When rest runs out, the next set starts by listening for its mantra.
 function autoListen() {
   const w = S.active;
@@ -407,6 +422,8 @@ function vYou() {
     <button class="check ${S.mantra.on ? 'on' : ''}" data-a="toggle" data-path="mantra.on"><i></i>Say it out loud before every set</button>
     ${S.mantra.on ? `<label class="field"><span>Your mantra</span><input data-bind="mantra.text" value="${esc(S.mantra.text)}" placeholder="I will do this"></label>
     <button class="check ${S.mantra.auto ? 'on' : ''}" data-a="toggle" data-path="mantra.auto"><i></i>Start listening when rest runs out</button>
+    <button class="check ${S.mantra.echo ? 'on' : ''}" data-a="toggle" data-path="mantra.echo"><i></i>Play it back in my voice through the set</button>
+    ${S.mantra.echo ? `<div class="field"><span>Seconds between replays</span>${chips('mantra.gap', [[3, '3'], [5, '5'], [8, '8'], [12, '12'], [20, '20']], S.mantra.gap)}<span class="muted small">The clip that just passed, with room noise stripped out on the phone, replays until you tick the set off.</span></div>` : ''}
     <label class="field"><span>Transcription model</span><input data-bind="mantra.model" value="${esc(S.mantra.model)}" placeholder="${MANTRA_MODEL}" autocomplete="off" autocapitalize="off"></label>
     <div class="field"><span>Mantra pictures</span>
       <div class="phgrid">${S.mantra.imgs.map(id => `<div class="ph"><img data-pid="${esc(id)}" alt=""><button data-a="mantraImgDel" data-id="${esc(id)}" aria-label="Remove picture">×</button></div>`).join('')}
@@ -467,6 +484,7 @@ function beep() {
   [0, 0.22, 0.44].forEach(t => { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 880; o.connect(g); g.connect(actx.destination); g.gain.setValueAtTime(0.25, actx.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + t + 0.18); o.start(actx.currentTime + t); o.stop(actx.currentTime + t + 0.2); });
 }
 function tick() {
+  if (echoStale()) stopEcho();
   const w = S.active;
   restAlert(w?.timer?.end || 0, 'Rest over', w ? `Back to ${w.title}.` : '');
   if (!w) return;
@@ -709,7 +727,7 @@ const A = {
     if (!(+s.r > 0)) { if (+s.t > 0) s.r = String(s.t); else if (pv) s.r = String(pv.r); else { toast('Enter your reps first'); el.parentNode.querySelectorAll('input')[1]?.focus(); return; } }
     if (s.w === '' && pv && +pv.w > 0) s.w = fmt(pv.w);
     const best = bestE1rm(ex.exId), mine = e1rm(s.w, s.r), sess = Math.max(0, ...ex.sets.filter(x => x.done).map(x => e1rm(x.w, x.r)));
-    s.done = true;
+    s.done = true; if (echo?.s === s) stopEcho();
     const nx = ex.sets[si + 1]; if (nx && !nx.done && nx.w === '') nx.w = s.w;
     if (best > 0 && mine > best + 0.01 && mine > sess) toast(`PR. Estimated 1RM ${Math.round(mine)} ${U()} on ${ex.name}.`, 3500);
     const remaining = w.exercises.some(e => e.sets.some(x => !x.done));

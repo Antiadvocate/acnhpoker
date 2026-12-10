@@ -20,7 +20,7 @@ function defaults() {
     barPref: {},          // exId → 'oly' | 'ez'
     equipInfo: {},        // equipment id → { max, note }: load ceilings and quirks the coach must respect
     ai: { key: '', model: 'anthropic/claude-sonnet-5.5', tone: 'blunt', instructions: '', live: 'button', liveModel: '', playbook: '', playbookAt: 0, bookModel: '', spend: {} },
-    mantra: { on: true, text: 'I will do this', auto: true, model: '', imgs: [] }, // line said out loud before each set; set/lift mantras from the coach override it
+    mantra: { on: true, text: 'I will do this', auto: true, model: '', imgs: [], echo: true, gap: 5 }, // line said out loud before each set; set/lift mantras from the coach override it
     exInfo: {},           // exercise id → { note, avoid }: standing setup notes, and lifts ruled out
     today: null,          // today's check-in
     draft: null,          // generated-but-not-started workout
