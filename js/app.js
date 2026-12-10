@@ -4,7 +4,7 @@ import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups,
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
-import { isNative, BUILD, restAlert, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
+import { isNative, BUILD, restAlert, mantraAlerts, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
 import { mantraFor, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
 import { cleanClip, loopClip } from './voice.js';
 import { addPhotos, loadPhoto, photoUrl, removePhoto, randomPhoto } from './photos.js';
@@ -377,6 +377,14 @@ async function cardioAttempt(id) {
     }
     set('miss', { heard }); setTimeout(() => { if (live() && ui.cm.phase === 'miss') cardioAttempt(id); }, 1800);
   } catch (err) { if (live()) set('error', { err: err.message }); }
+}
+// Leaving the app mid-session: reminders at the next mantra and every interval after it, until the app is back.
+function cardioAway(hidden) {
+  const c = S.activeCardio;
+  if (hidden && c && ui.cm && ui.cm.phase !== 'ok') { cancelListen(); ui.cm = null; paintCframe(); } // the phone stops the mic in the background; ask afresh on return
+  if (!hidden || !c || c.end || !S.mantra.on || !cLine(c)) return mantraAlerts([], '');
+  const first = Math.max(c.next, Date.now() + 3000);
+  mantraAlerts(Array.from({ length: 12 }, (_, i) => first + i * cGap() * 1000), `${CKIND[c.kind]} · “${c.line && ui.cm ? c.line : cLine(c)}” Tap to say it.`);
 }
 function cardioTick() {
   const c = S.activeCardio; if (!c) return;
@@ -857,9 +865,9 @@ const A = {
   cardioNow() { ensureAudio(); promptCardio(); },
   cardioAgain() { ensureAudio(); if (ui.cm && S.activeCardio) cardioAttempt(S.activeCardio.id); },
   cardioSkip() { cancelListen(); const c = S.activeCardio; c.skipped++; c.next = Date.now() + cGap() * 1000; ui.cm = null; save(); paintCframe(); render(); },
-  cardioDiscard() { if (!confirm('Discard this session? Nothing from it will be saved.')) return; cancelListen(); stopEcho(); ui.cm = null; S.activeCardio = null; ui.view = null; save(); render(); },
+  cardioDiscard() { if (!confirm('Discard this session? Nothing from it will be saved.')) return; cancelListen(); stopEcho(); mantraAlerts([], ''); ui.cm = null; S.activeCardio = null; ui.view = null; save(); render(); },
   cardioFinish() {
-    const c = S.activeCardio; cancelListen(); stopEcho(); ui.cm = null; c.end = c.end || Date.now(); save();
+    const c = S.activeCardio; cancelListen(); stopEcho(); mantraAlerts([], ''); ui.cm = null; c.end = c.end || Date.now(); save();
     const min = Math.round((c.end - c.start) / 6000) / 10;
     ui.cardio = { kind: c.kind, min, dist: '', incline: c.plan?.incline || (c.kind === 'walk' ? 10 : ''), speed: c.plan?.speed || '', hr: '', cal: '', date: dayKey(), live: c.id,
       from: `Timed: ${clock((c.end - c.start) / 1000)}${c.said || c.skipped ? `, mantra said ${c.said}×${c.skipped ? `, skipped ${c.skipped}` : ''}` : ''}. Add distance, incline and speed from the machine, then log it.` };
@@ -949,7 +957,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.matches?.('.set input')) e.target.blur();
 });
 document.addEventListener('focusin', e => { if (e.target.matches?.('.set input')) { e.target.select(); showPlates(e.target); } });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); tick(); if (syncNutrition() && ui.tab === 'today' && !ui.view && !$('#sheet').classList.contains('on')) render(); } else save(); });
+document.addEventListener('visibilitychange', () => { cardioAway(document.visibilityState !== 'visible'); if (document.visibilityState === 'visible') { keepAwake(); tick(); if (syncNutrition() && ui.tab === 'today' && !ui.view && !$('#sheet').classList.contains('on')) render(); } else save(); });
 window.addEventListener('pagehide', save);
 
 for (const e of S.active?.exercises || []) if (e.live?.loading) delete e.live; // a call that died with the page

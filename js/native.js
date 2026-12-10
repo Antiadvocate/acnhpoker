@@ -18,6 +18,19 @@ export async function restAlert(endMs, title, body) {
     if (armed > Date.now() + 1500) await N.schedule({ notifications: [{ id: REST_ID, title, body, schedule: { at: new Date(armed), allowWhileIdle: true } }] });
   } catch (e) { console.warn('rest alert', e); }
 }
+// ---------- timed cardio: mantra reminders while the app is in the background or the phone is locked ----------
+// One alert when the next mantra is due, then one per interval until the app is opened again. Tapping one opens
+// the app, which brings up the picture and the line.
+const MANTRA_IDS = Array.from({ length: 12 }, (_, i) => 4300 + i);
+export async function mantraAlerts(times, body) {
+  if (!isNative) return;
+  try {
+    const N = plug('LocalNotifications');
+    await N.cancel({ notifications: MANTRA_IDS.map(id => ({ id })) }).catch(() => {});
+    const due = times.filter(t => t > Date.now() + 1500).slice(0, MANTRA_IDS.length);
+    if (due.length) await N.schedule({ notifications: due.map((t, i) => ({ id: MANTRA_IDS[i], title: 'Mantra time', body, schedule: { at: new Date(t), allowWhileIdle: true } })) });
+  } catch (e) { console.warn('mantra alert', e); }
+}
 export async function allowAlerts() { if (!isNative) return false; try { return (await plug('LocalNotifications').requestPermissions()).display === 'granted'; } catch { return false; } }
 
 // ---------- backup export: a web view cannot download a file, so hand it to the share sheet ----------
