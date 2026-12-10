@@ -53,6 +53,9 @@ let current = null; // one capture at a time
 export const listening = () => !!current;
 export function cancelListen() { current?.abort(); }
 const DEAD = 'dead';
+// iOS 17+: say what the audio is for. Recording first; back to playback once the mic is released, so the
+// echo and chimes come out of the speaker, not the earpiece, and keep the playback route in the background.
+const session = t => { try { if (navigator.audioSession && navigator.audioSession.type !== t) navigator.audioSession.type = t; } catch { /* older iOS */ } };
 // A mic the phone hands back dead (perfect digital silence, which no real room gives) is opened once more.
 export async function record(opts = {}) {
   current?.abort();
@@ -73,7 +76,7 @@ function recordOnce({ onLevel, ctx: shared, maxMs = 8000, quietMs = 900, waitMs 
   return new Promise((resolve, reject) => {
     let stream, rec, ctx, src, own = false, raf, timer, done = false, spoke = false, lastLoud = 0, t0 = 0, peak = 0;
     const chunks = [], me = {};
-    const cleanup = () => { cancelAnimationFrame(raf); clearTimeout(timer); try { src?.disconnect(); if (own) ctx?.close(); } catch { /* closed */ } stream?.getTracks().forEach(t => t.stop()); if (current === me) current = null; };
+    const cleanup = () => { cancelAnimationFrame(raf); clearTimeout(timer); try { src?.disconnect(); if (own) ctx?.close(); } catch { /* closed */ } stream?.getTracks().forEach(t => t.stop()); if (current === me) current = null; session('playback'); };
     // Keeping: wait for the recorder's last data, but never more than 1.5 s (the phone doesn't always say it stopped).
     // Dropping (skip, cancel, nothing said): let go of the mic at once.
     const finish = (keep, why) => {
@@ -84,6 +87,7 @@ function recordOnce({ onLevel, ctx: shared, maxMs = 8000, quietMs = 900, waitMs 
       } else { try { if (rec?.state === 'recording') { rec.onstop = null; rec.stop(); } } catch { /* already stopped */ } cleanup(); resolve(why || null); }
     };
     me.abort = () => finish(false); current = me;
+    session('play-and-record');
     navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(async s => {
       stream = s;
       if (done) return s.getTracks().forEach(t => t.stop());
