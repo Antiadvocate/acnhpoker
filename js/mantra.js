@@ -1,0 +1,120 @@
+// Mantra gate: before a set, the athlete says a line out loud; the phone hears it, OpenRouter transcribes it,
+// and the set unlocks when what was heard matches. Clips are a few seconds, so a call costs about $0.00001.
+import { S } from './store.js';
+import { spent } from './ai.js';
+
+const API = 'https://openrouter.ai/api/v1/audio/transcriptions';
+export const MANTRA_MODEL = 'qwen/qwen3-asr-0.6b';   // cheapest and fastest that heard it right in testing
+const BACKUP_MODEL = 'openai/whisper-large-v3-turbo';  // same price, slower; used if the first is down
+
+// The line for this set: the set's own, else the lift's, else the athlete's default.
+export const mantraFor = (e, s) => String(s?.mantra || e?.mantra || S.mantra.text || '').trim();
+export const needsMantra = (e, s) => !!(S.mantra.on && s && !s.done && !s.said && mantraFor(e, s));
+
+// ---------- matching ----------
+const CONTRACT = [[/\bi'?ll\b/g, 'i will'], [/\bi'?m\b/g, 'i am'], [/\bwon'?t\b/g, 'will not'], [/\bcan'?t\b/g, 'cannot'], [/\bcan not\b/g, 'cannot'],
+  [/\b(\w+)n'?t\b/g, '$1 not'], [/\b(\w+)'re\b/g, '$1 are'], [/\b(\w+)'ve\b/g, '$1 have'], [/\b(\w+)'d\b/g, '$1 would'], [/\bit'?s\b/g, 'it is'], [/\bgonna\b/g, 'going to']];
+export function normalize(t) {
+  t = String(t).toLowerCase().replace(/[’‘`]/g, "'").replace(/<\|[^|]*\|>|\[[^\]]*\]/g, ' ');
+  for (const [re, to] of CONTRACT) t = t.replace(re, to);
+  return t.replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function lev(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+// Forgiving on accent and transcription slips, strict about meaning: the words have to come in order, with
+// filler allowed around them ("okay, I will do this"), at most one slipped word in five, and "won't" never passes for "will".
+const same = (x, w) => x === w || (w.length > 3 && x.length > 3 && lev(x, w) <= 1);
+export function matches(heard, target) {
+  const h = normalize(heard).split(' ').filter(Boolean), t = normalize(target).split(' ').filter(Boolean);
+  if (!t.length) return true;
+  if (!h.length) return false;
+  // Edit distance in words between the target and the best-matching stretch of what was heard.
+  let prev = new Array(h.length + 1).fill(0);
+  for (let i = 1; i <= t.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= h.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (same(h[j - 1], t[i - 1]) ? 0 : 1));
+    prev = cur;
+  }
+  return Math.min(...prev) <= Math.floor(t.length / 5);
+}
+
+// ---------- recording: stops on its own after you finish speaking ----------
+const pickMime = () => ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'].find(m => globalThis.MediaRecorder?.isTypeSupported?.(m)) || '';
+const fmtOf = mime => /mp4|aac|m4a/.test(mime) ? 'mp4' : /ogg/.test(mime) ? 'ogg' : /wav/.test(mime) ? 'wav' : 'webm';
+
+let current = null; // one capture at a time
+export const listening = () => !!current;
+export function cancelListen() { current?.abort(); }
+
+// Resolves to { blob, format } once speech has started and then gone quiet, or null if nobody spoke.
+// ctx: an AudioContext already unlocked by a tap. iOS keeps a context made outside a tap suspended, and a
+// suspended one reads silence; without a running one, record a fixed few seconds instead of listening for the end.
+export function record({ onLevel, ctx: shared, maxMs = 8000, quietMs = 900, waitMs = 6000, blindMs = 3500 } = {}) {
+  if (!navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) return Promise.reject(new Error('This browser cannot record audio.'));
+  return new Promise((resolve, reject) => {
+    let stream, rec, ctx, src, own = false, raf, timer, done = false, spoke = false, lastLoud = 0, t0 = 0;
+    const chunks = [];
+    const cleanup = () => { cancelAnimationFrame(raf); clearTimeout(timer); try { src?.disconnect(); if (own) ctx?.close(); } catch { /* closed */ } stream?.getTracks().forEach(t => t.stop()); current = null; };
+    const finish = keep => { if (done) return; done = true; if (rec?.state === 'recording') { rec.onstop = () => { cleanup(); resolve(keep && spoke ? { blob: new Blob(chunks, { type: rec.mimeType }), format: fmtOf(rec.mimeType) } : null); }; rec.stop(); } else { cleanup(); resolve(null); } };
+    current = { abort: () => finish(false) };
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(async s => {
+      stream = s;
+      if (done) return cleanup();
+      const mime = pickMime();
+      rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      rec.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
+      rec.start(250);
+      ctx = shared?.state === 'running' ? shared : null;
+      if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); own = true; await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 300))]); } catch { ctx = null; } }
+      if (done) return;
+      if (!ctx || ctx.state !== 'running') { spoke = true; onLevel?.(0.5, true); timer = setTimeout(() => finish(true), blindMs); return; }
+      const an = ctx.createAnalyser(); an.fftSize = 1024; src = ctx.createMediaStreamSource(stream); src.connect(an);
+      const buf = new Float32Array(an.fftSize);
+      let floor = 0.01; t0 = performance.now();
+      const loop = () => {
+        if (done) return;
+        an.getFloatTimeDomainData(buf);
+        let sum = 0; for (const v of buf) sum += v * v;
+        const rms = Math.sqrt(sum / buf.length), now = performance.now();
+        if (now - t0 < 300) floor = Math.min(0.05, Math.max(floor, rms * 1.2)); // learn the room for the first moment (gym noise, music)
+        const loud = rms > Math.max(0.02, floor * 2.2);
+        if (loud) { if (!spoke) spoke = true; lastLoud = now; }
+        onLevel?.(Math.min(1, rms * 8), spoke);
+        if (spoke && now - lastLoud > quietMs) return finish(true);
+        if (!spoke && now - t0 > waitMs) return finish(false);
+        if (now - t0 > maxMs) return finish(true);
+        raf = requestAnimationFrame(loop);
+      };
+      loop();
+    }).catch(err => { cleanup(); done = true; reject(new Error(/denied|allowed|permission/i.test(err.message || err.name) ? 'Microphone access is off. Allow it in Settings to say your mantra.' : (err.message || 'Could not open the microphone.'))); });
+  });
+}
+
+// ---------- transcription ----------
+const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+export async function transcribe({ blob, format }) {
+  if (!S.ai.key) throw new Error('Add your OpenRouter key under You to check mantras by voice.');
+  const data = await b64(blob);
+  const call = model => fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${S.ai.key}`, 'X-Title': 'Hyper' },
+    body: JSON.stringify({ model, input_audio: { data, format }, language: 'en' }) }); // no prompt with the expected line: it would bias the model into hearing it
+  const first = S.mantra.model || MANTRA_MODEL;
+  let r = await call(first).catch(() => null);
+  if ((!r || (!r.ok && r.status !== 401 && r.status !== 402)) && first !== BACKUP_MODEL) r = await call(BACKUP_MODEL);
+  if (!r.ok) {
+    let msg = `Transcription failed (${r.status})`;
+    try { msg = (await r.json()).error?.message || msg; } catch { /* keep default */ }
+    if (r.status === 401) msg = 'OpenRouter rejected the API key.';
+    if (r.status === 402) msg = 'OpenRouter: out of credits.';
+    throw new Error(msg);
+  }
+  const j = await r.json();
+  spent('mantra', j.usage);
+  return String(j.text || '').trim();
+}

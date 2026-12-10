@@ -20,7 +20,7 @@ export async function listModels() {
 }
 
 // What each kind of call has cost, from OpenRouter's own accounting.
-function spent(kind, usage) {
+export function spent(kind, usage) {
   if (!usage || !(+usage.cost >= 0)) return;
   const s = S.ai.spend[kind] = S.ai.spend[kind] || { usd: 0, n: 0 };
   s.usd += +usage.cost; s.n++; s.last = +usage.cost;
@@ -157,14 +157,14 @@ const TONE = {
   balanced: 'Tone: direct and warm. Say what is wrong plainly, then what to do.',
   gentle: 'Tone: calm and encouraging, still specific and honest.',
 };
-const SCHEMA = '{"title": string, "rationale": string (2 sentences max, why this session today), "exercises": [{"name": string, "sets": int, "reps": [low, high], "rir": int 0-4, "rest_sec": int, "weight": number|null (working load from their history, null if unknown), "note": string (one short cue or empty), "muscle": one of chest|back|shoulders|biceps|triceps|quads|hamstrings|glutes|calves|abs}]}';
+const SCHEMA = '{"title": string, "rationale": string (2 sentences max, why this session today), "exercises": [{"name": string, "sets": int, "reps": [low, high], "rir": int 0-4, "rest_sec": int, "weight": number|null (working load from their history, null if unknown), "note": string (one short cue or empty), "mantra": string|null (optional: a short line the athlete says out loud before every set of this lift; null keeps their own), "set_mantras": [string|null]|null (optional: one per set, overrides the lift mantra for that set), "muscle": one of chest|back|shoulders|biceps|triceps|quads|hamstrings|glutes|calves|abs}]}';
 
 export function systemPrompt(checkin) {
   return `You are the coach inside Hyper, a personal hypertrophy training app. One athlete, their data is below.
 Principles: muscle growth first. Roughly 10–20 hard sets per muscle per week, each muscle about twice a week, most sets 0–3 reps from failure, 5–30 reps with compounds mostly 6–12 and isolations 10–20, progressive overload via double progression, favour movements loaded in the stretched position, cut junk volume. Calibrate to demonstrated capacity, not to the plan: compare each Rx with what was actually done. Where they beat it or left reps in the tank, the prescription was too easy, so raise it; where they fell short or skipped sets, hold or trim; then ask for slightly more than they showed (one rep per set, or the smallest load jump). Size the session to the sets and pace they really complete. Keep their staple lifts stable from week to week so progress is measurable; rotate an exercise only for a reason. Read the athlete's post-session ratings, conditions and per-lift notes as context for the numbers: a bad session under bad conditions (poor sleep, fasted, rushed) is not a capacity drop, and reported pain on a lift means change the lift or the setup. Nutrition: for growth they need roughly 0.7–1 g protein per lb bodyweight and enough energy to gain or at least hold weight; tie what the food log shows to what the training log shows (stalls, bad sessions, bodyweight trend). Their food app deliberately describes instead of grading, so describe: no scolding about untracked days or off-reference days, just what the numbers suggest and one concrete thing to try. Adjust volume to recovery signals (sleep, energy, soreness, stalled or falling numbers). Prescribe ONLY with the equipment listed, and never a load above an equipment max or beyond the plates owned: when a ceiling caps the load, progress with reps, slower lowering, pauses in the stretch, one limb at a time, or a harder variation. Not every day is a lifting day: a treadmill or rower session, a walk outside, or nothing at all is a legitimate call when recovery, the week's lifting count, sleep, soreness or food say so; when you call cardio give the machine or place, minutes, and incline/speed or effort. Treat body notes as hard constraints; you are not a clinician.
 ${TONE[S.ai.tone] || TONE.blunt}
 Be specific: exercises, sets, reps, loads, numbers from their log. Keep answers short unless asked for depth. Plain text with light markdown.
-When you prescribe a session or the athlete asks you to build/save a workout or template, include exactly one fenced code block tagged workout containing JSON of this shape (the app turns it into a startable workout):
+${S.mantra.on ? `Mantra: before each set the athlete says a line out loud and the app checks it by voice; their default is "${S.mantra.text}". In a workout block you may give a lift its own "mantra", or particular sets "set_mantras" (e.g. the last, hardest set), when a different line would help: short, first person, said in one breath, under 10 words. Leave them null otherwise.\n` : ''}When you prescribe a session or the athlete asks you to build/save a workout or template, include exactly one fenced code block tagged workout containing JSON of this shape (the app turns it into a startable workout):
 \`\`\`workout
 ${SCHEMA}
 \`\`\`
@@ -206,7 +206,11 @@ export function planToWorkout(j, source = 'coach') {
     }
     const reps = Array.isArray(e.reps) ? e.reps : [e.reps || 8, e.reps || 12];
     const lo = clamp(reps[0], 1, 50, 8), hi = Math.max(lo, clamp(reps[1] ?? reps[0], 1, 60, 12));
-    exercises.push(makeExercise(ex.id, clamp(e.sets, 1, 8, 3), [lo, hi], clamp(e.rir, 0, 5, 2), clamp(e.rest_sec, 20, 360, ex.kind === 'c' ? 150 : 75), String(e.note || '').slice(0, 160), +e.weight > 0 ? +e.weight : null));
+    const item = makeExercise(ex.id, clamp(e.sets, 1, 8, 3), [lo, hi], clamp(e.rir, 0, 5, 2), clamp(e.rest_sec, 20, 360, ex.kind === 'c' ? 150 : 75), String(e.note || '').slice(0, 160), +e.weight > 0 ? +e.weight : null);
+    const line = x => typeof x === 'string' && x.trim() ? x.trim().slice(0, 120) : '';
+    if (line(e.mantra)) item.mantra = line(e.mantra);
+    if (Array.isArray(e.set_mantras)) item.sets.forEach((s, i) => { if (line(e.set_mantras[i])) s.mantra = line(e.set_mantras[i]); });
+    exercises.push(item);
   }
   if (!exercises.length) throw new Error('The model returned no usable exercises. Try again or pick another model.');
   return { title: String(j.title || 'Coach session').slice(0, 60), source, rationale: String(j.rationale || '').slice(0, 400), exercises, est: estMinutes(exercises) };

@@ -5,6 +5,7 @@ import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, gene
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
 import { isNative, BUILD, restAlert, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
+import { mantraFor, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
 import { syncNutrition, importNutritionBackup, nutritionKey, nutritionView, NUTRITION_URL } from './nutrition.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -216,6 +217,52 @@ async function askLive(e, si) {
   e.live = { ...res, si }; save(); paintLive(e);
 }
 
+// ---------- mantra: said out loud before each set, heard and checked before the set unlocks ----------
+function mantraBox(e, ei, si) {
+  const m = ui.mg && ui.mg.ei === ei && ui.mg.si === si ? ui.mg : { phase: 'idle' }, line = mantraFor(e, e.sets[si]);
+  const say = `<p class="say">“${esc(line)}”</p>`, skip = '<button class="link dim" data-a="mantraSkip" data-ei="' + ei + '" data-si="' + si + '">Skip</button>';
+  const go = l => `<button class="btn primary sm" data-a="mantraGo" data-ei="${ei}" data-si="${si}">${l}</button>`;
+  const body = {
+    idle: `<div class="eyebrow acc">Before set ${si + 1}, say it</div>${say}<div class="row">${go('Say it')}${skip}</div>`,
+    listening: `<div class="eyebrow acc"><span class="dot"></span> Listening</div>${say}<div class="meter"><i id="mlevel${ei}"></i></div><div class="row"><button class="btn ghost sm" data-a="mantraCancel">Cancel</button></div>`,
+    checking: `<div class="eyebrow acc"><span class="spin"></span> Checking</div>${say}`,
+    miss: `<div class="eyebrow">${m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything'}</div>${say}<div class="row">${go('Again')}${skip}</div>`,
+    error: `<div class="eyebrow">${esc(m.err)}</div>${say}<div class="row">${go('Try again')}${skip}</div>`,
+  }[m.phase];
+  return `<div class="mantra ${m.phase}">${body}</div>`;
+}
+function paintMantra(ei) {
+  const e = S.active?.exercises[ei], el = $('#mantra' + ei); if (!e || !el) return;
+  const si = e.sets.findIndex(x => !x.done);
+  el.innerHTML = si >= 0 && needsMantra(e, e.sets[si]) ? mantraBox(e, ei, si) : '';
+}
+async function listenFor(ei, si) {
+  const w = S.active, e = w?.exercises[ei], s = e?.sets[si];
+  if (!needsMantra(e, s) || listening()) return;
+  const id = w.id, line = mantraFor(e, s), set = (phase, x = {}) => { ui.mg = { ei, si, phase, ...x }; paintMantra(ei); };
+  if (!S.ai.key) return set('error', { err: 'Add your OpenRouter key under You to check it by voice' });
+  set('listening');
+  try {
+    const clip = await record({ ctx: actx, onLevel: v => { const b = $('#mlevel' + ei); if (b) b.style.width = Math.round(v * 100) + '%'; } });
+    if (S.active?.id !== id || s.said) return;
+    if (!clip) return set('miss', { heard: '' });
+    set('checking');
+    const heard = await transcribe(clip);
+    if (S.active?.id !== id || s.said) return;
+    if (!matches(heard, line)) return set('miss', { heard });
+    s.said = heard.slice(0, 120); ui.mg = null; save();
+    navigator.vibrate?.(60); toast('Heard it. Go.', 1600); render();
+  } catch (err) { if (S.active?.id === id) set('error', { err: err.message }); }
+}
+// When rest runs out, the next set starts by listening for its mantra.
+function autoListen() {
+  const w = S.active;
+  if (!w || !S.mantra.on || !S.mantra.auto || ui.view !== 'workout' || document.visibilityState !== 'visible' || listening() || $('#sheet').classList.contains('on')) return;
+  const ei = w.exercises.findIndex(e => e.sets.some(s => !s.done)); if (ei < 0) return;
+  const e = w.exercises[ei], si = e.sets.findIndex(s => !s.done);
+  if (needsMantra(e, e.sets[si])) listenFor(ei, si);
+}
+
 function vWorkout() {
   const w = S.active;
   const total = w.exercises.reduce((a, e) => a + e.sets.length, 0), done = w.exercises.reduce((a, e) => a + e.sets.filter(s => s.done).length, 0);
@@ -229,10 +276,11 @@ function vWorkout() {
     const ex = exById(e.exId), lp = lastPerf(e.exId), allDone = e.sets.every(x => x.done), cur = ei === curEi ? e.sets.findIndex(x => !x.done) : -1;
     return `<section class="card ex ${allDone ? 'fin' : ''}"><div class="head"><div><h3>${esc(e.name)}</h3><span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}</span></div><button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Exercise options">⋯</button></div>
     ${e.note ? `<p class="note">${esc(e.note)}</p>` : ''}${(S.exInfo[e.exId]?.note || '').trim() ? `<p class="note">Your note: ${esc(S.exInfo[e.exId].note)}</p>` : ''}${e.hint ? `<p class="hint">${esc(e.hint)}</p>` : ''}${ex.load === 'bb' ? plateBox(e, ei) : ''}
+    ${S.mantra.on && cur >= 0 ? `<div id="mantra${ei}">${needsMantra(e, e.sets[cur]) ? mantraBox(e, ei, cur) : ''}</div>` : ''}
     <div class="sets"><div class="set hd"><span>Set</span><span>Last</span><span>${ex.load === 'bw' ? '+' + U() : U()}</span><span>Reps</span><span>RIR</span><span></span></div>
     ${e.sets.map((s, si) => {
       const pv = lp?.sets[si];
-      return `<div class="set ${s.done ? 'done' : ''} ${si === cur ? 'cur' : ''}"><span class="n">${si + 1}</span><span class="prev">${pv ? `${fmt(pv.w) || 'BW'}×${+pv.rl > 0 && +pv.rr > 0 ? `${pv.rl}/${pv.rr}` : pv.r}` : '—'}</span>
+      return `<div class="set ${s.done ? 'done' : ''} ${si === cur ? 'cur' : ''} ${si === cur && needsMantra(e, s) ? 'locked' : ''}"><span class="n">${si + 1}</span><span class="prev">${pv ? `${fmt(pv.w) || 'BW'}×${+pv.rl > 0 && +pv.rr > 0 ? `${pv.rl}/${pv.rr}` : pv.r}` : '—'}</span>
       <input inputmode="decimal" data-bind="active.exercises.${ei}.sets.${si}.w" value="${esc(s.w)}" placeholder="${ex.load === 'bw' ? 'BW' : (pv ? fmt(pv.w) : '')}" aria-label="Weight">
       ${S.exInfo[e.exId]?.sides ? `<span class="lr"><input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.rl" value="${esc(s.rl ?? '')}" placeholder="L${s.t ? ' ' + s.t : ''}" aria-label="Left reps"><input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.rr" value="${esc(s.rr ?? '')}" placeholder="R${s.t ? ' ' + s.t : ''}" aria-label="Right reps"></span>`
       : `<input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.r" value="${esc(s.r)}" placeholder="${s.t || (pv ? pv.r : e.repRange[0] + '–' + e.repRange[1])}" aria-label="Reps">`}
@@ -302,7 +350,7 @@ function vCoach() {
   <div class="composer"><textarea id="msg" rows="1" data-bind="ui.msg" placeholder="Ask your coach…">${esc(ui.msg)}</textarea><button class="btn primary" data-a="send" ${ui.busy ? 'disabled' : ''}>Send</button></div>`;
 }
 
-const SPEND = { chat: 'chat', build: 'session builds', call: 'daily calls', live: 'set-by-set', book: 'playbook', vision: 'screenshots' };
+const SPEND = { chat: 'chat', build: 'session builds', call: 'daily calls', live: 'set-by-set', book: 'playbook', vision: 'screenshots', mantra: 'mantras' };
 function spendTxt() {
   const e = Object.entries(S.ai.spend || {}).filter(([, v]) => v.n), usd = v => v < 0.01 ? `${(v * 100).toFixed(2)}¢` : `$${v.toFixed(2)}`;
   if (!e.length) return '';
@@ -333,6 +381,13 @@ function vYou() {
     <div class="field"><span>Model that writes the playbook</span><button class="item boxed" data-a="modelSheet" data-for="bookModel"><div><b>${esc(S.ai.bookModel || 'Same as the coach')}</b><span class="muted small">Runs rarely, so this is where the expensive model earns its price</span></div><span class="chev">›</span></button></div>
     <div class="field"><span>Model for set-by-set</span><button class="item boxed" data-a="modelSheet" data-for="liveModel"><div><b>${esc(S.ai.liveModel || 'Same as the coach')}</b><span class="muted small">It runs often, so a fast, cheap model here saves tokens. These calls run with the model's extended thinking off or low, which is what keeps them to a few seconds.</span></div><span class="chev">›</span></button></div>
     ${spendTxt()}
+  </section>
+  <section class="card"><h2>Mantra</h2>
+    <button class="check ${S.mantra.on ? 'on' : ''}" data-a="toggle" data-path="mantra.on"><i></i>Say it out loud before every set</button>
+    ${S.mantra.on ? `<label class="field"><span>Your mantra</span><input data-bind="mantra.text" value="${esc(S.mantra.text)}" placeholder="I will do this"></label>
+    <button class="check ${S.mantra.auto ? 'on' : ''}" data-a="toggle" data-path="mantra.auto"><i></i>Start listening when rest runs out</button>
+    <label class="field"><span>Transcription model</span><input data-bind="mantra.model" value="${esc(S.mantra.model)}" placeholder="${MANTRA_MODEL}" autocomplete="off" autocapitalize="off"></label>
+    <span class="muted small">The set stays locked until the phone hears it. The coach can give a lift, or a single set, its own line; you can change a lift's line from its ⋯ menu. Each check sends a few seconds of audio to OpenRouter, about a thousandth of a cent; nothing is sent while you're silent.</span>` : ''}
   </section>
   ${(() => { const out = Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid); return out.length ? `<section class="card"><h2>Lifts you've ruled out</h2><p class="muted small">Neither the builder nor the coach will program these.</p><div class="list">${out.map(id => `<div class="item"><div><b>${esc(exById(id).name)}</b>${S.exInfo[id].note ? `<span class="muted small">${esc(S.exInfo[id].note)}</span>` : ''}</div><button class="link" data-a="exAllow" data-id="${esc(id)}">Allow</button></div>`).join('')}</div></section>` : ''; })()}
   <section class="card"><h2>Equipment</h2>${equipList()}
@@ -390,7 +445,7 @@ function tick() {
   if (!w) return;
   const el = $('#elapsed') || $('#elapsed2'); if (el) el.textContent = clock((Date.now() - w.start) / 1000);
   const dock = $('#dock'), t = w.timer;
-  if (t && Date.now() >= t.end) { w.timer = null; save(); beep(); toast('Rest over. Go.'); }
+  if (t && Date.now() >= t.end) { w.timer = null; save(); beep(); toast('Rest over. Go.'); setTimeout(autoListen, 700); }
   if (!dock) return;
   if (!w.timer) { dock.hidden = true; return; }
   dock.hidden = false;
@@ -407,8 +462,8 @@ function startWorkout(plan) {
   S.active = { id: uid(), title: plan.title, source: plan.source || 'custom', rationale: plan.rationale || '', start: Date.now(), checkin: { ...checkin() }, exercises: JSON.parse(JSON.stringify(plan.exercises)), timer: null, planned: plan.exercises.length ? { sets: plan.exercises.reduce((a, e) => a + e.sets.length, 0), est: estMinutes(plan.exercises) } : null };
   ui.view = 'workout'; closeSheet(); save(); render(); keepAwake(); window.scrollTo(0, 0); allowAlerts();
 }
-const tplToPlan = t => ({ title: t.name, source: 'template', rationale: '', exercises: t.exercises.map(e => makeExercise(e.exId, +e.sets || 3, e.repRange || [8, 12], 2, e.restSec || 120)) });
-const planToTpl = p => ({ id: uid(), name: p.title, exercises: p.exercises.map(e => ({ exId: e.exId, sets: e.sets.length, repRange: e.repRange, restSec: e.restSec })) });
+const tplToPlan = t => ({ title: t.name, source: 'template', rationale: '', exercises: t.exercises.map(e => Object.assign(makeExercise(e.exId, +e.sets || 3, e.repRange || [8, 12], 2, e.restSec || 120), e.mantra ? { mantra: e.mantra } : {})) });
+const planToTpl = p => ({ id: uid(), name: p.title, exercises: p.exercises.map(e => ({ exId: e.exId, sets: e.sets.length, repRange: e.repRange, restSec: e.restSec, ...(e.mantra ? { mantra: e.mantra } : {}) })) });
 
 function summarySheet(w, prs) {
   const st = workoutStats(w), mm = Object.entries(workoutMuscles(w)).sort((a, b) => b[1] - a[1]);
@@ -484,6 +539,7 @@ function exMenuSheet(ei) {
   openSheet(`<div class="eyebrow">${MUSCLE_NAME[ex.primary]}${ex.secondary.length ? ' · ' + ex.secondary.map(m => MUSCLE_NAME[m]).join(', ') : ''}</div><h2>${esc(e.name)}</h2>
     ${wu.length ? `<div class="trow"><b>Warm-up ramp</b>${wu.map(s => `<span class="muted">${fmt(s.w)} × ${s.r}${bb ? ` — ${esc(plateCalc(s.w, barW).text)}` : ''}</span>`).join('')}</div>` : ''}
   <div class="field"><span>Rest between sets</span>${chips(`active.exercises.${ei}.restSec`, [[45, '0:45'], [60, '1:00'], [90, '1:30'], [120, '2:00'], [150, '2:30'], [180, '3:00']], e.restSec)}</div>
+  ${S.mantra.on ? `<label class="field"><span>Mantra for this lift</span><input data-bind="active.exercises.${ei}.mantra" value="${esc(e.mantra || '')}" placeholder="${esc(S.mantra.text)}"></label>` : ''}
   <button class="check ${S.exInfo[e.exId].sides ? 'on' : ''}" data-a="exSides" data-ei="${ei}"><i></i>Log left and right reps separately</button>
   <label class="field"><span>Standing note for this lift</span><textarea rows="2" data-bind="exInfo.${e.exId}.note" placeholder="Stays with the lift every session and the coach reads it: seat on 4, left side first, stop at parallel, bothers my elbow past 20 reps…">${esc(S.exInfo[e.exId].note)}</textarea></label>
   ${ser.length > 1 ? `<div class="field"><span>Estimated 1RM, ${U()}</span>${lineChart(ser, { unit: U(), label: 'Estimated 1RM' })}</div>` : ''}
@@ -543,7 +599,7 @@ const A = {
   onboardDone() { if (+S.profile.bodyweight > 0) setBodyWeight(dayKey(), +S.profile.bodyweight); S.profile.onboarded = true; save(); render(); },
   closeSheet() { const v = ui.view === 'workout'; closeSheet(); if (v) render(); },
   resume() { ui.view = 'workout'; render(); keepAwake(); },
-  minimize() { ui.view = null; render(); },
+  minimize() { cancelListen(); ui.mg = null; ui.view = null; render(); },
   buildQuick() { S.draft = generateLocal(checkin()); save(); render(); $('#draft')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
   async buildAI() {
     if (!S.ai.key) return keySheet();
@@ -577,6 +633,9 @@ const A = {
   backupLater() { S.backupSnooze = Date.now(); save(); render(); },
   exAllow(el) { if (S.exInfo[el.dataset.id]) S.exInfo[el.dataset.id].avoid = false; save(); render(); },
   equipDone() { for (const [id, i] of Object.entries(S.equipInfo)) if (!(+i.max > 0) && !(i.note || '').trim()) delete S.equipInfo[id]; save(); closeSheet(); render(); },
+  mantraGo(el) { ensureAudio(); listenFor(+el.dataset.ei, +el.dataset.si); },
+  mantraCancel() { cancelListen(); ui.mg = null; S.active?.exercises.forEach((e, i) => paintMantra(i)); },
+  mantraSkip(el) { cancelListen(); const s = S.active.exercises[el.dataset.ei].sets[el.dataset.si]; s.said = 'skipped'; ui.mg = null; save(); render(); },
   liveAsk(el) { const e = S.active.exercises[el.dataset.ei], si = e.sets.map(s => s.done).lastIndexOf(true); if (si >= 0 && !e.live?.loading) askLive(e, si); },
   liveDismiss(el) { const e = S.active.exercises[el.dataset.ei]; delete e.live; save(); paintLive(e); },
   liveApply(el) {
@@ -617,6 +676,7 @@ const A = {
     ensureAudio();
     const w = S.active, ex = w.exercises[el.dataset.ei], si = +el.dataset.si, s = ex.sets[si];
     if (s.done) { s.done = false; save(); return render(); }
+    if (needsMantra(ex, s)) { const ei = +el.dataset.ei; if (!(ui.mg?.ei === ei && ui.mg.si === si && /listening|checking/.test(ui.mg.phase))) { toast('Say your mantra first.', 1800); const cur = ex.sets.findIndex(x => !x.done); listenFor(ei, cur === si ? si : cur); } return; }
     const lp = lastPerf(ex.exId), pv = lp?.sets[si];
     if (!(+s.r > 0)) { if (+s.t > 0) s.r = String(s.t); else if (pv) s.r = String(pv.r); else { toast('Enter your reps first'); el.parentNode.querySelectorAll('input')[1]?.focus(); return; } }
     if (s.w === '' && pv && +pv.w > 0) s.w = fmt(pv.w);
@@ -637,7 +697,7 @@ const A = {
   exMove(el) { const a = S.active.exercises, i = +el.dataset.ei, j = i + +el.dataset.d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; save(); closeSheet(); render(); },
   exRemove(el) { S.active.exercises.splice(+el.dataset.ei, 1); save(); closeSheet(); render(); },
   timerAdj(el) { const t = S.active?.timer; if (!t) return; t.end += +el.dataset.d * 1000; t.total = Math.max(t.total, (t.end - Date.now()) / 1000); save(); tick(); },
-  timerSkip() { if (S.active) { S.active.timer = null; save(); tick(); } },
+  timerSkip() { ensureAudio(); if (S.active) { S.active.timer = null; save(); tick(); autoListen(); } },
   cancelWorkout() { if (!confirm('Discard this workout? Nothing from it will be saved.')) return; S.active = null; ui.view = null; save(); render(); },
   finish() {
     const w = S.active, undone = w.exercises.reduce((a, e) => a + e.sets.filter(s => !s.done).length, 0);
@@ -684,7 +744,7 @@ function applyPick(id) {
   const k = ui.pick, ex = exById(id);
   const range = ex.kind === 'c' ? [6, 10] : [10, 15], rest = ex.kind === 'c' ? 150 : 75;
   if (k.mode === 'tpl') { ui.tpl.exercises.push({ exId: id, sets: 3, repRange: range, restSec: rest }); return tplSheet(); }
-  if (k.mode === 'swap') { const old = S.active.exercises[k.ei]; S.active.exercises[k.ei] = makeExercise(id, old.sets.length, old.repRange, old.rir, old.restSec); }
+  if (k.mode === 'swap') { const old = S.active.exercises[k.ei]; S.active.exercises[k.ei] = makeExercise(id, old.sets.length, old.repRange, old.rir, old.restSec); if (old.mantra) S.active.exercises[k.ei].mantra = old.mantra; }
   else S.active.exercises.push(makeExercise(id, 3, range, 2, rest));
   save(); closeSheet(); render();
 }
