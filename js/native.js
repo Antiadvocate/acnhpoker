@@ -18,19 +18,19 @@ export async function restAlert(endMs, title, body) {
     if (armed > Date.now() + 1500) await N.schedule({ notifications: [{ id: REST_ID, title, body, schedule: { at: new Date(armed), allowWhileIdle: true } }] });
   } catch (e) { console.warn('rest alert', e); }
 }
-// ---------- timed cardio: mantra reminders while the app is in the background or the phone is locked ----------
-// One alert when the next mantra is due, then one per interval until the app is opened again. Tapping one opens
-// the app, which brings up the picture and the line.
-const MANTRA_IDS = Array.from({ length: 12 }, (_, i) => 4300 + i);
-export async function mantraAlerts(times, body) {
+// ---------- timed cardio: lock-screen alerts while the app is in the background or the phone is locked ----------
+// Each segment change and each mantra gets one; tapping one opens the app. Cleared when the app is back.
+const CARDIO_IDS = Array.from({ length: 60 }, (_, i) => 4300 + i);
+export async function cardioAlerts(list) {
   if (!isNative) return;
   try {
     const N = plug('LocalNotifications');
-    await N.cancel({ notifications: MANTRA_IDS.map(id => ({ id })) }).catch(() => {});
-    const due = times.filter(t => t > Date.now() + 1500).slice(0, MANTRA_IDS.length);
-    if (due.length) await N.schedule({ notifications: due.map((t, i) => ({ id: MANTRA_IDS[i], title: 'Mantra time', body, schedule: { at: new Date(t), allowWhileIdle: true } })) });
-  } catch (e) { console.warn('mantra alert', e); }
+    await N.cancel({ notifications: CARDIO_IDS.map(id => ({ id })) }).catch(() => {});
+    const due = list.filter(x => x.at > Date.now() + 1500).sort((a, b) => a.at - b.at).slice(0, CARDIO_IDS.length);
+    if (due.length) await N.schedule({ notifications: due.map((x, i) => ({ id: CARDIO_IDS[i], title: x.title, body: x.body, schedule: { at: new Date(x.at), allowWhileIdle: true } })) });
+  } catch (e) { console.warn('cardio alert', e); }
 }
+
 export async function allowAlerts() { if (!isNative) return false; try { return (await plug('LocalNotifications').requestPermissions()).display === 'granted'; } catch { return false; } }
 
 // ---------- backup export: a web view cannot download a file, so hand it to the share sheet ----------

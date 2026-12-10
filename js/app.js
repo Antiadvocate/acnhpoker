@@ -4,7 +4,7 @@ import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups,
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
-import { isNative, BUILD, restAlert, mantraAlerts, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
+import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
 import { mantraFor, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
 import { cleanClip, loopClip } from './voice.js';
 import { addPhotos, loadPhoto, photoUrl, removePhoto, randomPhoto } from './photos.js';
@@ -303,19 +303,50 @@ function autoListen() {
   if (needsMantra(e, e.sets[si])) listenFor(ei, si);
 }
 
-// ================= live cardio: a running clock, the mantra every 30 s – 2 min, your voice in between =================
+// ================= live cardio: a running clock, intervals if planned, the mantra before each hard one =================
 const CKIND = { walk: 'Incline walk', run: 'Run', row: 'Row', other: 'Cardio' };
 const cGap = () => +S.mantra.cardioGap || 45;
 const cElapsed = c => ((c.end || Date.now()) - c.start) / 1000;
 // The line for the next mantra: the coach's lines in order (repeating), else the athlete's own mantra.
 const cLine = c => c.lines?.length ? c.lines[(c.said + c.skipped) % c.lines.length] : S.mantra.text.trim();
 const cRx = k => [k.where, k.min && `${k.min} min`, k.incline && `incline ${k.incline}%`, k.speed && `${k.speed} mph`].filter(Boolean).join(' · ');
+const segWhat = x => [x.speed && `${x.speed} mph`, x.incline && `${x.incline}%`].filter(Boolean).join(' · ');
+const segRx = segs => segs.map(x => `${x.label} ${clock(x.sec)}${x.speed ? ` @${x.speed}` : ''}${x.incline ? `/${x.incline}%` : ''}`).join(', ').slice(0, 400);
+
+// ---- intervals: where the session is, and when each hard segment starts
+const cSegs = c => c.plan?.segs || null;
+function segAt(c, t) {
+  const s = cSegs(c); if (!s) return null;
+  let a = 0;
+  for (let i = 0; i < s.length; i++) { if (t < a + s[i].sec) return { i, seg: s[i], left: a + s[i].sec - t, next: s[i + 1] || null }; a += s[i].sec; }
+  return { i: s.length, seg: null, left: 0, next: null };
+}
+const hardList = c => { const s = cSegs(c) || []; let a = 0; const out = []; for (const x of s) { if (x.hard) out.push({ start: a, end: a + x.sec }); a += x.sec; } return out; };
+const LEAD = 10; // say it in the last seconds of the easy part, so the hard part starts on the line
+// The next mantra: before the next hard interval still ahead in an interval session, else on the fixed interval.
+function nextDue(c, now = Date.now()) {
+  const hs = hardList(c);
+  if (!hs.length) return { at: now + cGap() * 1000, k: null };
+  const el = (now - c.start) / 1000;
+  const k = hs.findIndex((h, i) => i > (c.hk ?? -1) && h.end > el);
+  return k < 0 ? { at: null, k: null } : { at: c.start + Math.max(0, hs[k].start - LEAD) * 1000, k };
+}
+// How far through the plan: whole segments and hard intervals finished.
+function progress(c) {
+  const el = cElapsed(c), s = cSegs(c);
+  if (!s) return { sec: Math.round(el), segs: c.plan && el >= c.plan.min * 60 * 0.97 ? 1 : 0, hard: 0 };
+  let a = 0, segs = 0, hard = 0;
+  for (const x of s) { a += x.sec; if (a <= el + 3) { segs++; if (x.hard) hard++; } }
+  return { sec: Math.round(el), segs, hard };
+}
+
 function startCardio(plan) {
   if (S.active) return toast('Finish or discard the lifting workout first.');
   if (S.activeCardio) return A.cardioResume();
   ensureAudio();
-  S.activeCardio = { id: uid(), kind: plan?.kind || 'walk', start: Date.now(), next: Date.now(), said: 0, skipped: 0, // the first mantra opens the session
-    ...(plan ? { plan: { min: plan.min, where: plan.where, incline: plan.incline, speed: plan.speed, note: plan.note }, lines: plan.mantras || [] } : {}) };
+  const c = S.activeCardio = { id: uid(), kind: plan?.kind || 'walk', start: Date.now(), next: Date.now(), said: 0, skipped: 0, hk: -1, si: -1,
+    ...(plan ? { plan: { min: plan.min, where: plan.where, name: plan.name, incline: plan.incline, speed: plan.speed, note: plan.note, ...(plan.segs ? { segs: plan.segs } : {}) }, lines: plan.mantras || [] } : {}) };
+  if (hardList(c).length) c.next = nextDue(c).at; // interval session: the first mantra comes before the first hard interval
   if (plan) S.nextCardio = null;
   ui.view = 'cardio'; closeSheet(); save(); render(); keepAwake(); allowAlerts();
 }
@@ -325,14 +356,25 @@ function startPlan(p) {
   startWorkout(p);
   if (S.active && p.cardio) { S.nextCardio = { ...p.cardio, title: p.title }; save(); }
 }
-const cardioRow = k => `<div class="crow"><b>Then: ${CKIND[k.kind]}</b><span class="muted small">${esc(cRx(k))}${k.note ? ' · ' + esc(k.note) : ''}${k.mantras?.length ? ` · ${k.mantras.length} mantra lines` : ''}</span></div>`;
+const cardioSummary = k => [k.name, cRx(k.segs ? { where: k.where, min: k.min } : k), k.segs && `${k.segs.filter(x => x.hard).length} hard intervals`].filter(Boolean).join(' · ');
+const cardioRow = k => `<div class="crow"><b>Then: ${CKIND[k.kind]}</b><span class="muted small">${esc(cardioSummary(k))}${k.note ? ' · ' + esc(k.note) : ''}${k.mantras?.length ? ` · ${k.mantras.length} mantra lines` : ''}</span></div>`;
+
+function segCard(c) {
+  const sa = segAt(c, cElapsed(c)); if (!sa) return '';
+  if (!sa.seg) return `<section class="card segc"><div class="eyebrow acc">Plan done</div><b class="segbig">Cool down and finish</b></section>`;
+  const hs = hardList(c), hi = sa.seg.hard ? hs.findIndex(h => h.start <= cElapsed(c) && h.end > cElapsed(c)) : -1;
+  return `<section class="card segc ${sa.seg.hard ? 'hard' : ''}"><div class="eyebrow ${sa.seg.hard ? 'acc' : ''}">${sa.seg.hard ? `Hard ${hi + 1} of ${hs.length}` : `Segment ${sa.i + 1} of ${cSegs(c).length}`}</div>
+    <div class="segrow"><div><b class="segbig">${esc(sa.seg.label.toUpperCase())}</b><span class="segwhat">${esc(segWhat(sa.seg) || '')}</span></div><div class="segleft"><b id="segleft" class="num">${clock(sa.left)}</b><span class="muted small">left</span></div></div>
+    ${sa.next ? `<span class="muted small">Next: ${esc(sa.next.label)}${segWhat(sa.next) ? ' · ' + esc(segWhat(sa.next)) : ''} · ${clock(sa.next.sec)}</span>` : '<span class="muted small">Last segment</span>'}</section>`;
+}
 function vCardio() {
-  const c = S.activeCardio, m = S.mantra.on && cLine(c), t = c.plan;
-  return `<header class="wtop"><button class="link" data-a="cardioBack">‹ Back</button><div class="wmeta"><span class="muted small">${CKIND[c.kind]}</span></div><button class="btn primary sm" data-a="cardioFinish">Finish</button></header>
-  <div class="cclock"><b id="cel" class="num">${clock(cElapsed(c))}</b><span class="muted small">${t ? `of ${clock(t.min * 60)} · ${esc(cRx({ ...t, min: 0 }) || CKIND[c.kind])}` : `${CKIND[c.kind]} · in progress`}</span>${t?.note ? `<span class="muted small">${esc(t.note)}</span>` : ''}</div>
+  const c = S.activeCardio, m = S.mantra.on && cLine(c), t = c.plan, iv = hardList(c).length;
+  return `<header class="wtop"><button class="link" data-a="cardioBack">‹ Back</button><div class="wmeta"><span class="muted small">${esc(t?.name || CKIND[c.kind])}</span></div><button class="btn primary sm" data-a="cardioFinish">Finish</button></header>
+  <div class="cclock"><b id="cel" class="num">${clock(cElapsed(c))}</b><span class="muted small">${t ? `of ${clock(t.min * 60)}${t.segs ? '' : ` · ${esc(cRx({ ...t, min: 0 }) || CKIND[c.kind])}`}` : `${CKIND[c.kind]} · in progress`}</span>${t?.note ? `<span class="muted small">${esc(t.note)}</span>` : ''}</div>
+  <div id="segc">${segCard(c)}</div>
   ${m ? `<section class="card"><div class="cnext"><span class="muted small" id="cnext">Next mantra soon</span><div class="meter"><i id="cbar"></i></div></div>
     <p class="say">“${esc(cLine(c))}”</p><span class="muted small">${c.lines?.length ? `Line ${(c.said + c.skipped) % c.lines.length + 1} of ${c.lines.length} from the coach · ` : ''}Said ${c.said}${c.skipped ? ` · skipped ${c.skipped}` : ''}${S.mantra.echo ? ' · your voice replays in between' : ''}</span>
-    <div class="field"><span>Mantra every</span>${chips('mantra.cardioGap', [[30, '0:30'], [45, '0:45'], [60, '1:00'], [90, '1:30'], [120, '2:00']], cGap())}</div>
+    ${iv ? `<span class="muted small">Comes up ${LEAD} s before each hard interval.</span>` : `<div class="field"><span>Mantra every</span>${chips('mantra.cardioGap', [[30, '0:30'], [45, '0:45'], [60, '1:00'], [90, '1:30'], [120, '2:00']], cGap())}</div>`}
     <button class="btn wide" data-a="cardioNow">Say it now</button></section>` : `<p class="muted small pad">${S.mantra.on ? 'No mantra for this session: set yours under You → Mantra, or build the session with the coach and it writes the lines.' : 'Mantras are off. Turn them on under You → Mantra.'}</p>`}
   <div class="field"><span>Type</span>${chips('activeCardio.kind', [['walk', 'Incline walk'], ['run', 'Run'], ['row', 'Row'], ['other', 'Other']], c.kind)}</div>
   <button class="btn ghost wide danger" data-a="cardioDiscard">Discard</button>
@@ -340,18 +382,20 @@ function vCardio() {
 }
 function cframeHtml() {
   const m = ui.cm, c = S.activeCardio; if (!m || !c) return '';
-  const url = c.img ? photoUrl(c.img) : '', bg = url ? ` style="background-image:url('${url}')"` : '';
+  const url = c.img ? photoUrl(c.img) : '', bg = url ? ` style="background-image:url('${url}')"` : '', sa = segAt(c, cElapsed(c));
   const status = { listening: '<span class="dot"></span> Listening', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Keep going.', miss: `${m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything'} · listening again`, error: esc(m.err) }[m.phase];
   return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
-    <span class="muted small">${CKIND[c.kind]} · <span id="cel2" class="num">${clock(cElapsed(c))}</span></span><p class="say">“${esc(c.line || cLine(c))}”</p><div class="mstat">${status}</div>
+    <span class="muted small">${esc(c.plan?.name || CKIND[c.kind])} · <span id="cel2" class="num">${clock(cElapsed(c))}</span>${sa?.seg ? ` · ${esc(sa.seg.label)} <span id="segleft2" class="num">${clock(sa.left)}</span>` : ''}</span><p class="say">“${esc(c.line || cLine(c))}”</p><div class="mstat">${status}</div>
     ${m.phase === 'listening' ? '<div class="meter"><i id="mlevelc"></i></div>' : ''}
     <div class="row">${m.phase === 'error' ? '<button class="btn primary" data-a="cardioAgain">Try again</button>' : ''}${m.phase === 'ok' ? '' : '<button class="btn ghost" data-a="cardioSkip">Skip</button>'}</div></div></div>`;
 }
 function paintCframe() { const el = $('#cframe'); if (el) el.innerHTML = cframeHtml(); document.body.classList.toggle('lock', !!el?.innerHTML || $('#sheet').classList.contains('on')); }
+// After a mantra is said or skipped: the next one is due before the next hard interval, or one interval on.
+function mantraDone(c) { if (c.curHk != null) c.hk = c.curHk; c.next = nextDue(c).at; }
 // The clock never stops: a mantra that isn't heard keeps listening, hands-free, until it is said or skipped.
 async function promptCardio() {
   const c = S.activeCardio; if (!c || ui.cm || listening() || !S.mantra.on || !cLine(c)) return;
-  stopEcho(); ensureAudio(); c.line = cLine(c);
+  stopEcho(); ensureAudio(); c.line = cLine(c); c.curHk = hardList(c).length ? nextDue(c).k : null;
   ui.cm = { phase: 'listening' };
   if (S.mantra.imgs.length) { c.img = randomPhoto(); await loadPhoto(c.img); }
   cardioAttempt(c.id);
@@ -368,7 +412,7 @@ async function cardioAttempt(id) {
     if (clip) {
       set('checking'); heard = await transcribe(clip); if (!live()) return;
       if (matches(heard, S.activeCardio.line || cLine(S.activeCardio))) {
-        const c = S.activeCardio; c.said++; c.next = Date.now() + cGap() * 1000; save(); navigator.vibrate?.(60);
+        const c = S.activeCardio; c.said++; mantraDone(c); save(); navigator.vibrate?.(60);
         if (S.mantra.echo) startEcho(clip, () => S.activeCardio?.id !== id || !!S.activeCardio.end);
         set('ok'); await new Promise(r => setTimeout(r, 900));
         if (ui.cm?.phase === 'ok') ui.cm = null;
@@ -378,23 +422,42 @@ async function cardioAttempt(id) {
     set('miss', { heard }); setTimeout(() => { if (live() && ui.cm.phase === 'miss') cardioAttempt(id); }, 1800);
   } catch (err) { if (live()) set('error', { err: err.message }); }
 }
-// Leaving the app mid-session: reminders at the next mantra and every interval after it, until the app is back.
+// Leaving the app mid-session: lock-screen alerts for each segment change and each mantra, until the app is back.
 function cardioAway(hidden) {
   const c = S.activeCardio;
   if (hidden && c && ui.cm && ui.cm.phase !== 'ok') { cancelListen(); ui.cm = null; paintCframe(); } // the phone stops the mic in the background; ask afresh on return
-  if (!hidden || !c || c.end || !S.mantra.on || !cLine(c)) return mantraAlerts([], '');
-  const first = Math.max(c.next, Date.now() + 3000);
-  mantraAlerts(Array.from({ length: 12 }, (_, i) => first + i * cGap() * 1000), `${CKIND[c.kind]} · “${c.line && ui.cm ? c.line : cLine(c)}” Tap to say it.`);
+  if (!hidden || !c || c.end) return cardioAlerts([]);
+  const now = Date.now(), list = [], name = c.plan?.name || CKIND[c.kind];
+  const s = cSegs(c);
+  if (s) { let a = 0; for (const x of s) { const at = c.start + a * 1000; if (at > now + 1500) list.push({ at, title: `${x.label.toUpperCase()}${segWhat(x) ? ' · ' + segWhat(x) : ''}`, body: `${name} · ${clock(x.sec)}${x.hard ? ' · hard' : ''}` }); a += x.sec; } }
+  if (S.mantra.on && cLine(c)) {
+    const hs = hardList(c), line = c.line && ui.cm ? c.line : cLine(c), body = `${name} · “${line}” Tap to say it.`;
+    if (hs.length) { for (let k = Math.max(0, nextDue(c, now).k ?? hs.length); k < hs.length; k++) list.push({ at: Math.max(now + 3000, c.start + Math.max(0, hs[k].start - LEAD) * 1000), title: 'Mantra time', body }); }
+    else { const first = Math.max(c.next || now, now + 3000); for (let i = 0; i < 12; i++) list.push({ at: first + i * cGap() * 1000, title: 'Mantra time', body }); }
+  }
+  cardioAlerts(list);
 }
 function cardioTick() {
   const c = S.activeCardio; if (!c) return;
-  for (const k of ['#cel', '#cel2']) { const el = $(k); if (el) el.textContent = clock(cElapsed(c)); }
+  const el = cElapsed(c);
+  for (const k of ['#cel', '#cel2']) { const e = $(k); if (e) e.textContent = clock(el); }
   if (c.end) return;
-  if (c.plan && !c.hit && cElapsed(c) >= c.plan.min * 60) { c.hit = true; save(); beep(); toast(`${clock(c.plan.min * 60)} done. Finish when you're ready.`, 4000); }
+  const sa = segAt(c, el);
+  if (sa) {
+    for (const k of ['#segleft', '#segleft2']) { const e = $(k); if (e) e.textContent = clock(sa.left); }
+    if (sa.i !== c.si) {
+      const first = c.si < 0; c.si = sa.i; save();
+      if (!first && sa.seg) { beep(); toast(`${sa.seg.label.toUpperCase()}${segWhat(sa.seg) ? ' · ' + segWhat(sa.seg) : ''}`, 3500); }
+      const box = $('#segc'); if (box) box.innerHTML = segCard(c);
+    }
+  }
+  if (c.plan && !c.hit && el >= c.plan.min * 60) { c.hit = true; save(); beep(); toast(`${clock(c.plan.min * 60)} done. Finish when you're ready.`, 4000); }
   if (!S.mantra.on) return;
-  const left = (c.next - Date.now()) / 1000, n = $('#cnext'), bar = $('#cbar');
-  if (n) n.textContent = ui.cm ? 'Say it now' : `Next mantra in ${clock(Math.max(0, left))}`;
-  if (bar) bar.style.width = Math.max(0, Math.min(100, (1 - left / cGap()) * 100)) + '%';
+  const n = $('#cnext'), bar = $('#cbar');
+  if (c.next == null) { if (n) n.textContent = 'No more hard intervals'; if (bar) bar.style.width = '100%'; return; }
+  const left = (c.next - Date.now()) / 1000, span = hardList(c).length ? Math.max(30, LEAD + 20) : cGap();
+  if (n) n.textContent = ui.cm ? 'Say it now' : `Next mantra in ${clock(Math.max(0, left))}${hardList(c).length ? ' · before the next hard interval' : ''}`;
+  if (bar) bar.style.width = Math.max(0, Math.min(100, (1 - left / span) * 100)) + '%';
   if (left <= 0 && !ui.cm && ui.view === 'cardio' && document.visibilityState === 'visible' && !$('#sheet').classList.contains('on')) promptCardio();
 }
 
@@ -864,13 +927,13 @@ const A = {
   cardioBack() { cancelListen(); ui.cm = null; ui.view = null; render(); },
   cardioNow() { ensureAudio(); promptCardio(); },
   cardioAgain() { ensureAudio(); if (ui.cm && S.activeCardio) cardioAttempt(S.activeCardio.id); },
-  cardioSkip() { cancelListen(); const c = S.activeCardio; c.skipped++; c.next = Date.now() + cGap() * 1000; ui.cm = null; save(); paintCframe(); render(); },
-  cardioDiscard() { if (!confirm('Discard this session? Nothing from it will be saved.')) return; cancelListen(); stopEcho(); mantraAlerts([], ''); ui.cm = null; S.activeCardio = null; ui.view = null; save(); render(); },
+  cardioSkip() { cancelListen(); const c = S.activeCardio; c.skipped++; mantraDone(c); ui.cm = null; save(); paintCframe(); render(); },
+  cardioDiscard() { if (!confirm('Discard this session? Nothing from it will be saved.')) return; cancelListen(); stopEcho(); cardioAlerts([]); ui.cm = null; S.activeCardio = null; ui.view = null; save(); render(); },
   cardioFinish() {
-    const c = S.activeCardio; cancelListen(); stopEcho(); mantraAlerts([], ''); ui.cm = null; c.end = c.end || Date.now(); save();
+    const c = S.activeCardio; cancelListen(); stopEcho(); cardioAlerts([]); ui.cm = null; c.end = c.end || Date.now(); c.done = progress(c); save();
     const min = Math.round((c.end - c.start) / 6000) / 10;
-    ui.cardio = { kind: c.kind, min, dist: '', incline: c.plan?.incline || (c.kind === 'walk' ? 10 : ''), speed: c.plan?.speed || '', hr: '', cal: '', date: dayKey(), live: c.id,
-      from: `Timed: ${clock((c.end - c.start) / 1000)}${c.said || c.skipped ? `, mantra said ${c.said}×${c.skipped ? `, skipped ${c.skipped}` : ''}` : ''}. Add distance, incline and speed from the machine, then log it.` };
+    ui.cardio = { kind: c.kind, min, dist: '', incline: c.plan?.segs ? '' : c.plan?.incline || (c.kind === 'walk' ? 10 : ''), speed: c.plan?.segs ? '' : c.plan?.speed || '', hr: '', cal: '', date: dayKey(), live: c.id,
+      from: `Timed: ${clock((c.end - c.start) / 1000)}${c.plan?.segs ? `, ${c.done.segs} of ${c.plan.segs.length} segments${hardList(c).length ? `, ${c.done.hard} of ${hardList(c).length} hard intervals` : ''}` : ''}${c.said || c.skipped ? `, mantra said ${c.said}×${c.skipped ? `, skipped ${c.skipped}` : ''}` : ''}. Add distance, incline and speed from the machine, then log it.` };
     ui.view = null; render(); cardioSheet();
   },
   walkSheet() { ui.cardio = { kind: 'walk', min: 30, dist: '', incline: 10, speed: 3, hr: '', cal: '', date: dayKey(), from: '' }; cardioSheet(); },
@@ -878,7 +941,7 @@ const A = {
     const c = ui.cardio, min = +c.min; if (!(min > 0)) return toast('How many minutes?');
     const lv = c.live && S.activeCardio?.id === c.live ? S.activeCardio : null;
     const end = lv ? lv.end : c.date && c.date !== dayKey() ? new Date(c.date + 'T12:00').getTime() : Date.now();
-    addWorkout({ id: uid(), title: c.kind === 'run' ? 'Run' : c.kind === 'row' ? 'Row' : c.kind === 'walk' ? 'Incline walk' : 'Cardio', source: 'cardio', start: lv ? lv.start : end - min * 6e4, end, exercises: [], cardio: { ...(lv && (lv.said || lv.skipped) ? { mantra: { said: lv.said, skipped: lv.skipped } } : {}), kind: c.kind, min, dist: +c.dist || 0, incline: +c.incline || 0, speed: +c.speed || 0, hr: +c.hr || 0, cal: +c.cal || 0 } });
+    addWorkout({ id: uid(), title: c.kind === 'run' ? 'Run' : c.kind === 'row' ? 'Row' : c.kind === 'walk' ? 'Incline walk' : 'Cardio', source: 'cardio', start: lv ? lv.start : end - min * 6e4, end, exercises: [], cardio: { ...(lv && (lv.said || lv.skipped) ? { mantra: { said: lv.said, skipped: lv.skipped } } : {}), ...(lv?.plan ? { plan: { kind: lv.kind, name: lv.plan.name || '', min: lv.plan.min, rx: lv.plan.segs ? segRx(lv.plan.segs) : cRx({ ...lv.plan, min: 0 }), segs: lv.plan.segs?.length || 1, hard: hardList(lv).length }, done: lv.done || progress(lv) } : {}), kind: c.kind, min, dist: +c.dist || 0, incline: +c.incline || 0, speed: +c.speed || 0, hr: +c.hr || 0, cal: +c.cal || 0 } });
     if (lv) S.activeCardio = null;
     save(); closeSheet(); render(); toast(`${c.kind === 'run' ? 'Run' : 'Cardio'} logged`);
   },
