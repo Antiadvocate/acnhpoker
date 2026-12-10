@@ -8,12 +8,24 @@ export const MANTRA_MODEL = 'qwen/qwen3-asr-0.6b';   // cheapest and fastest tha
 const BACKUP_MODEL = 'openai/whisper-large-v3-turbo';  // same price, slower; used if the first is down
 
 // The line for this set: the set's own, else the lift's, else the athlete's default.
-export const mantraFor = (e, s) => String(s?.mantra || e?.mantra || S.mantra.text || '').trim();
+export const mantraFor = (e, s) => voiced(String(s?.mantra || e?.mantra || S.mantra.text || '').trim());
+
+// "Say it as: You …": first person turned to second, as a coach would say it to you.
+// Self-talk research leans this way (talking to yourself by name or as "you" steadies performance under pressure);
+// it is the athlete's choice, so the line is converted on the fly and nothing stored changes.
+const YOU = [[/\bI am\b/g, 'you are'], [/\bI'm\b/g, "you're"], [/\bI was\b/g, 'you were'], [/\bI'll\b/g, "you'll"], [/\bI've\b/g, "you've"], [/\bI'd\b/g, "you'd"],
+  [/\bI\b/g, 'you'], [/\bmyself\b/gi, 'yourself'], [/\bmine\b/gi, 'yours'], [/\bmy\b/gi, 'your'], [/\bme\b/gi, 'you'], [/\bam I\b/g, 'are you']];
+export function voiced(line) {
+  if (S.mantra.voice !== 'you' || !line) return line;
+  let t = String(line).replace(/[’‘]/g, "'");
+  for (const [re, to] of YOU) t = t.replace(re, to);
+  return t.replace(/(^|[.!?]\s+)([a-z])/g, (_, a, b) => a + b.toUpperCase());
+}
 export const needsMantra = (e, s) => !!(S.mantra.on && s && !s.done && !s.said && mantraFor(e, s));
 
 // ---------- matching ----------
 const CONTRACT = [[/\bi'?ll\b/g, 'i will'], [/\bi'?m\b/g, 'i am'], [/\bwon'?t\b/g, 'will not'], [/\bcan'?t\b/g, 'cannot'], [/\bcan not\b/g, 'cannot'],
-  [/\b(\w+)n'?t\b/g, '$1 not'], [/\b(\w+)'re\b/g, '$1 are'], [/\b(\w+)'ve\b/g, '$1 have'], [/\b(\w+)'d\b/g, '$1 would'], [/\bit'?s\b/g, 'it is'], [/\bgonna\b/g, 'going to']];
+  [/\b(\w+)n'?t\b/g, '$1 not'], [/\b(\w+)'re\b/g, '$1 are'], [/\b(\w+)'ve\b/g, '$1 have'], [/\b(\w+)'d\b/g, '$1 would'], [/\b(\w+)'ll\b/g, '$1 will'], [/\bit'?s\b/g, 'it is'], [/\bgonna\b/g, 'going to']];
 export function normalize(t) {
   t = String(t).toLowerCase().replace(/[’‘`]/g, "'").replace(/<\|[^|]*\|>|\[[^\]]*\]/g, ' ');
   for (const [re, to] of CONTRACT) t = t.replace(re, to);

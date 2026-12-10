@@ -1,7 +1,7 @@
 // OpenRouter: model list, streaming chat, and the coach's view of your data.
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, guessMuscle, guessLoad } from './data.js';
 import { S, DAY, dayKey, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, targets, exerciseSeries, trainedExercises, latestWeight, capacity, lastPerf, loadCap, plateStock, maxBarLoad, sideGaps } from './store.js';
-import { makeExercise, estMinutes, needMap, increment } from './engine.js';
+import { makeExercise, estMinutes, needMap, increment, trainingFlags } from './engine.js';
 import { nutritionView } from './nutrition.js';
 
 const API = 'https://openrouter.ai/api/v1';
@@ -133,6 +133,11 @@ export function buildContext(checkin) {
     return `${ex.name} e1RM ${recent[0].v}→${recent[recent.length - 1].v} over ${recent.length} sessions`;
   }).filter(Boolean);
   if (top.length) L.push(`STRENGTH TRENDS: ${top.join('; ')}`);
+  const pf = trainingFlags();
+  if (pf.stalls.length) L.push(`STALLED (computed by the app: no better top set in the last 3 sessions): ${pf.stalls.map(x => `${x.name} ${x.txt}`).join('; ')}. For each one the next time it is programmed, change one thing and say which: a different rep range (e.g. 6-8 heavier or 12-15 lighter), a close variation, or a 10% load reset to rebuild with clean reps. Rule out food and sleep first when they explain it.`);
+  if (pf.capped.length) L.push(`AT THE EQUIPMENT'S HEAVIEST LOAD with reps past ~20 (computed by the app): ${pf.capped.map(x => `${x.name} ${x.txt}`).join('; ')}. Stop adding reps: switch to a harder variation of the same movement (single-leg / single-arm, deficit or longer range, pause in the stretch, slower lowering) and bring reps back into its normal range.`);
+  if (pf.deload?.active) L.push(`DELOAD WEEK IN PROGRESS (computed by the app): day ${pf.deload.day} of 7 since the first lighter session. Keep today light the same way (about half the usual sets, loads held or 10% lighter, 3-4 reps in reserve) unless the athlete's note says to stop it; full training resumes after day 7.`);
+  else if (pf.deload) L.push(`DELOAD SIGNAL (computed by the app): ${pf.deload.weeks} straight weeks of full training${pf.deload.falling.length ? `; slipping: ${pf.deload.falling.join(', ')}` : ''}${pf.deload.hard ? `; ${pf.deload.hard} of the last 4 sessions rated hard or crushing` : ''}. Unless food or sleep clearly explain it, propose a deload week: the usual sessions with about half the sets, loads held or 10% lighter, 3-4 reps in reserve, then rebuild. Say so in the rationale. If the athlete declines in their note, train normally.`);
   const sg = sideGaps();
   if (sg.length) L.push(`LEFT vs RIGHT (lifts logged per side, shown above as (Lx/Ry); the counted reps are the lower side; average reps per set recently): ${sg.map(g => `${g.name} L ${g.l} / R ${g.r} over ${g.n} sets`).join('; ')}. Let the weaker side set the load and rep target, start with it, and never add volume to the stronger side to match.`);
   const body = S.body.slice(-30);
@@ -202,7 +207,7 @@ export function normCardio(c) {
 
 export function systemPrompt(checkin) {
   return `You are the coach inside Hyper, a personal hypertrophy training app. One athlete, their data is below.
-Principles: muscle growth first. Roughly 10–20 hard sets per muscle per week, each muscle about twice a week, most sets 0–3 reps from failure, 5–30 reps with compounds mostly 6–12 and isolations 10–20, progressive overload via double progression, favour movements loaded in the stretched position, cut junk volume. Calibrate to demonstrated capacity, not to the plan: compare each Rx with what was actually done. Where they beat it or left reps in the tank, the prescription was too easy, so raise it; where they fell short or skipped sets, hold or trim; then ask for slightly more than they showed (one rep per set, or the smallest load jump). Size the session to the sets and pace they really complete. Keep their staple lifts stable from week to week so progress is measurable; rotate an exercise only for a reason. Read the athlete's post-session ratings, conditions and per-lift notes as context for the numbers: a bad session under bad conditions (poor sleep, fasted, rushed) is not a capacity drop, and reported pain on a lift means change the lift or the setup. Nutrition: for growth they need roughly 0.7–1 g protein per lb bodyweight and enough energy to gain or at least hold weight; tie what the food log shows to what the training log shows (stalls, bad sessions, bodyweight trend). Their food app deliberately describes instead of grading, so describe: no scolding about untracked days or off-reference days, just what the numbers suggest and one concrete thing to try. Adjust volume to recovery signals (sleep, energy, soreness, stalled or falling numbers). Prescribe ONLY with the equipment listed, and never a load above an equipment max or beyond the plates owned: when a ceiling caps the load, progress with reps, slower lowering, pauses in the stretch, one limb at a time, or a harder variation. Not every day is a lifting day: a treadmill or rower session, a walk outside, or nothing at all is a legitimate call when recovery, the week's lifting count, sleep, soreness or food say so; when you call cardio give the machine or place, minutes, and incline/speed or effort. Treat body notes as hard constraints; you are not a clinician.
+Principles: muscle growth first. Roughly 10–20 hard sets per muscle per week, each muscle about twice a week, most sets 0–3 reps from failure, 5–30 reps with compounds mostly 6–12 and isolations 10–20, progressive overload via double progression, favour movements loaded in the stretched position, cut junk volume. Calibrate to demonstrated capacity, not to the plan: compare each Rx with what was actually done. Where they beat it or left reps in the tank, the prescription was too easy, so raise it; where they fell short or skipped sets, hold or trim; then ask for slightly more than they showed (one rep per set, or the smallest load jump). Size the session to the sets and pace they really complete. Keep their staple lifts stable from week to week so progress is measurable; rotate an exercise only for a reason. Read the athlete's post-session ratings, conditions and per-lift notes as context for the numbers: a bad session under bad conditions (poor sleep, fasted, rushed) is not a capacity drop, and reported pain on a lift means change the lift or the setup. Nutrition: for growth they need roughly 0.7–1 g protein per lb bodyweight and enough energy to gain or at least hold weight; tie what the food log shows to what the training log shows (stalls, bad sessions, bodyweight trend). Their food app deliberately describes instead of grading, so describe: no scolding about untracked days or off-reference days, just what the numbers suggest and one concrete thing to try. Adjust volume to recovery signals (sleep, energy, soreness, stalled or falling numbers). Prescribe ONLY with the equipment listed, and never a load above an equipment max or beyond the plates owned: when a ceiling caps the load, progress with reps, slower lowering, pauses in the stretch, one limb at a time, or a harder variation. Not every day is a lifting day: a treadmill or rower session, a walk outside, or nothing at all is a legitimate call when recovery, the week's lifting count, sleep, soreness or food say so; when you call cardio give the machine or place, minutes, and incline/speed or effort. Lines marked "computed by the app" (STALLED, AT THE EQUIPMENT'S HEAVIEST LOAD, DELOAD SIGNAL, DELOAD WEEK) are measured from the log, not guesses: act on each one or say in the rationale why you are not. Treat body notes as hard constraints; you are not a clinician.
 ${TONE[S.ai.tone] || TONE.blunt}
 Be specific: exercises, sets, reps, loads, numbers from their log. Keep answers short unless asked for depth. Plain text with light markdown.
 ${S.mantra.on ? `Mantra: the athlete says a line out loud before each set, and at intervals in timed cardio, and the app checks it by voice.${S.mantra.text.trim() ? ` Their default line is \"${S.mantra.text.trim()}\".` : ''} What the mantras say is set by their standing instructions: follow those. In a workout block a lift can carry \"mantra\" and sets \"set_mantras\"; null uses their default.\n` : ''}When you prescribe a session or the athlete asks you to build/save a workout or template, include exactly one fenced code block tagged workout containing JSON of this shape (the app turns it into a startable workout):
@@ -264,15 +269,39 @@ const buildSchema = force => `{"day": ${force ? '"lift"|"cardio"|"both"' : '"lif
 // Build with coach: decide what today is (lift, cardio, both or rest) from everything, then build it.
 // force: the athlete saw a rest call and wants to train anyway.
 export async function generateAI(checkin, force = false) {
-  const text = await chat([
+  const msgs = [
     { role: 'system', content: systemPrompt(checkin) },
     { role: 'user', content: `First decide what today should be, then build it. The choices are: lift, cardio, both (lifting, then cardio), or rest. Do not default to lifting: weigh lifts in the last 7 days against my target, hours since each muscle was trained, soreness, energy, sleep last night and this week, resting heart rate and HRV if given, time available, recent session ratings, food, my note for today and my standing instructions. Very short sleep (under about 5 h) is a strong signal against a hard lifting session: prefer cardio, a short light lift, or rest, unless my note says otherwise. Once my weekly lifting target is met, an extra lift needs good recovery to justify it. Pick "both" when lifting fits today and cardio adds something the week needs and the time allows. ${force ? 'I already got a rest call today and want to train anyway: pick lift, cardio or both, sized to what my recovery allows. ' : ''}For lifting: fit the time available including rests and cardio, choose the focus from what is recovered and furthest behind on weekly sets unless a focus was requested, and use loads from my log where they exist. ${CARDIO_RULES} Cardio can only use machines I own, or a walk/run outside. For cardio only, exercises is [] and cardio is set; for lift only, cardio is null; for rest, exercises is [], cardio is null, title is a short headline and rationale cites my numbers. Rationale: 2 sentences max, say why this kind of day. Reply with ONLY the JSON object: ${buildSchema(force)}` },
-  ], { json: true, kind: 'build' });
+  ];
+  const text = await chat(msgs, { json: true, kind: 'build' });
   const j = extractJSON(text);
   if (!j) throw new Error('The model did not return a workout. Try again or pick another model.');
   const day = DAYS.includes(j.day) ? j.day : null;
   if (day === 'rest' && !force && !(j.exercises || []).length && !j.cardio) return { rest: true, day, source: 'coach', title: String(j.title || 'Rest today').slice(0, 60), rationale: String(j.rationale || '').slice(0, 400), exercises: [] };
-  return { ...planToWorkout(j), day };
+  const isDl = p => /\bde-?load|lighter week/i.test(p.title || '') ? { ...p, deload: true } : p;
+  const out = isDl({ ...planToWorkout(j), day });
+  // Week check: a model can pile sets onto muscles already at target while a recovered big muscle sits far behind.
+  // Measured here, not left to the model to notice; one retry with the numbers, then take what comes back.
+  const gap = weekGap(checkin, out.exercises);
+  if (!gap) return out;
+  try {
+    const t2 = await chat(msgs.concat({ role: 'assistant', content: text }, { role: 'user', content: `Check against my week: ${gap} Rebuild today with that fixed: move sets from the muscles already at target to the one that is behind, unless my notes or soreness rule it out (then keep the plan and say why in the rationale). Same JSON format, ONLY the JSON object.` }), { json: true, kind: 'build' });
+    const j2 = extractJSON(t2);
+    if (j2 && (j2.exercises || []).length) return isDl({ ...planToWorkout(j2), day: DAYS.includes(j2.day) ? j2.day : day });
+  } catch { /* keep the first plan */ }
+  return out;
+}
+
+export function weekGap(checkin, exercises) {
+  if (!exercises.length || (checkin.focus && checkin.focus !== 'auto')) return '';
+  const nm = needMap(checkin), add = {};
+  for (const e of exercises) { const ex = exById(e.exId); if (!ex) continue; const n = e.sets.length; add[ex.primary] = (add[ex.primary] || 0) + n; for (const m of ex.secondary || []) add[m] = (add[m] || 0) + n * 0.5; }
+  const sore = checkin.sore || [];
+  const behind = MUSCLES.filter(m => m.big && !sore.includes(m.id) && nm[m.id].done < nm[m.id].target * 0.5 && nm[m.id].hrs > 48 && !(add[m.id] >= 1));
+  const over = MUSCLES.filter(m => nm[m.id].done >= nm[m.id].target && (add[m.id] || 0) >= 2 && nm[m.id].done + add[m.id] > nm[m.id].target * 1.3);
+  if (!behind.length || !over.length) return '';
+  const nm2 = m => `${m.name} ${fmt(nm[m.id].done)}/${nm[m.id].target} sets this week`;
+  return `this plan gives ${over.map(m => `${fmt(add[m.id])} more sets to ${nm2(m)}`).join(', ')}, and 0 to ${behind.map(m => `${nm2(m)} (last trained ${nm[m.id].hrs >= 999 ? 'not in the log' : Math.round(nm[m.id].hrs) + ' h ago'})`).join(', ')}.`;
 }
 
 // One quick answer to "what should I do today?": lift, cardio or rest, from everything in the log.

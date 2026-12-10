@@ -42,9 +42,13 @@ export function recommend(checkin) {
   const sleep = +checkin.sleep || 0, short = sleep > 0 && sleep < 5, low = sleep > 0 && sleep < 6;
   if (short && lifts7 >= goal) return { kind: 'walk', focus, head: 'Walk or rest', detail: `${fmt(sleep)} h sleep and ${lifts7}/${goal} lifts already this week. Nothing to gain from lifting today; an easy walk or nothing.` };
   if (short) return { kind: 'either', focus, head: 'Short night: light lift or walk', detail: `${fmt(sleep)} h sleep. Fewer sets at the same quality, or an incline walk${behindTxt ? `. Behind on ${behindTxt}` : ''}.` };
+  const dl = trainingFlags(now).deload;
+  if (dl && lifts7 >= goal) return { kind: 'walk', focus, head: dl.active ? `Lighter week, day ${dl.day}: walk today` : 'Walk today, lighter week next', detail: dl.active ? `${lifts7}/${goal} lifts done and this is a deload week. An easy walk or nothing; full training resumes after day 7.` : `${lifts7}/${goal} lifts done, and ${dl.weeks} straight weeks of full training say the next lifts should be a lighter week: same lifts, about half the sets.` };
   if (lifts7 >= goal && goal >= 5) return { kind: 'walk', focus, head: 'Walk day', detail: `${lifts7} lifts in the last 7 days. More isn't more. Incline walk.` };
   if (lifts7 >= goal) return { kind: 'either', focus, head: low ? 'Walk day' : `Bonus ${SESSION_TYPES[focus].name.toLowerCase()} session, or walk`, detail: low ? `You've hit ${lifts7}/${goal} lifts this week and slept ${fmt(sleep)} h. Walk today; the extra lift can wait.` : `You've hit ${lifts7}/${goal} lifts this week. A short extra session is fine if recovery is good${behindTxt ? ` — still short on ${behindTxt}` : ''}.` };
   if (checkin.energy === 1 && liftedYesterday) return { kind: 'walk', focus, head: 'Walk today', detail: 'Lifted yesterday and running on fumes. Incline walk, come back tomorrow.' };
+  if (dl?.active) return { kind: 'lift', focus, head: `Lighter week, day ${dl.day} of 7`, detail: 'Same lifts, about half the sets, 3–4 reps in reserve. Full training resumes after day 7.' };
+  if (dl) return { kind: 'lift', focus, head: 'Lighter week due', detail: `${dl.weeks} straight weeks of full training${dl.falling.length ? `, ${dl.falling.slice(0, 2).join(' and ')} slipping` : ''}${dl.hard ? `, ${dl.hard} of the last 4 sessions rated hard` : ''}. Same lifts, about half the sets, 3–4 reps in reserve, then rebuild.` };
   return { kind: 'lift', focus, head: `${SESSION_TYPES[focus].name} day`, detail: behindTxt ? `Furthest behind this week: ${behindTxt} sets.` : 'Weekly volume is on target — maintain and add reps.' };
 }
 
@@ -96,6 +100,13 @@ export function progression(exId, repRange, n = 3) {
 
 export function makeExercise(exId, n, repRange, rir, restSec, note = '', weight = null) {
   const ex = exById(exId), p = progression(exId, repRange, n);
+  // Guard on the coach's load, whatever model wrote it: never heavier after missed or unfinished sets,
+  // at most one step up after a merely solid session, two after beating the range.
+  let guard = '';
+  if (weight != null && weight !== '' && +p.w > 0 && +weight > +p.w) {
+    const inc = increment(ex) || 0, lim = p.verdict === 'short' ? +p.w : p.verdict === 'met' ? +p.w + inc : p.verdict === 'beat' ? +p.w + inc : +weight;
+    if (+weight > lim) { guard = `Coach asked for ${fmt(weight)} ${S.profile.units}; held at ${fmt(lim)} because ${p.verdict === 'short' ? 'last time fell short of the range' : 'the jump was bigger than last time earned'}.`; weight = lim; }
+  }
   const override = weight != null && weight !== '' && +weight !== +p.w;
   const cap = loadCap(ex), capped = +(override ? weight : p.w) > cap;
   const w = capped ? cap : override ? weight : p.w;
@@ -105,7 +116,7 @@ export function makeExercise(exId, n, repRange, rir, restSec, note = '', weight 
   return {
     exId, name: ex.name, repRange, rir, restSec, note,
     hint: capped ? `${p.rx ? p.rx + '. ' : ''}Your equipment tops out at ${fmt(cap)} ${S.profile.units} here, so the load stays put: add reps, slow the lowering, pause in the stretch.`
-      : override && p.rx ? `${p.rx}. Coach set ${fmt(w)} ${S.profile.units} today.` : p.hint,
+      : override && p.rx ? `${p.rx}. Coach set ${fmt(w)} ${S.profile.units} today.${guard ? ' ' + guard : ''}` : guard ? `${p.hint} ${guard}` : p.hint,
     plan: { n, w: +w || 0, lo: repRange[0], hi: repRange[1], rir },
     sets: Array.from({ length: n }, (_, i) => ({ w: w === '' ? '' : fmt(w), r: '', t: capped ? capReps(i) : override ? '' : (p.reps[i] ?? ''), rir: null, done: false })),
   };
@@ -163,7 +174,9 @@ export function generateLocal(checkin) {
   const used = {}; // staples: lifts you actually do keep getting picked, so progress is measurable
   for (const w of lifts().filter(w => w.start > Date.now() - 120 * DAY)) for (const e of w.exercises) if (doneSets(e).length) used[e.exId] = (used[e.exId] || 0) + 1;
   const alloc = {}, usedPat = new Set(), usedId = new Set(), dead = new Set(), plan = [];
-  const rir = energy <= 2 ? 3 : energy >= 5 ? 1 : 2;
+  const flags = trainingFlags(), capped = new Set(flags.capped.map(x => x.id)), stalled = new Set(flags.stalls.map(x => x.id));
+  if (flags.deload) left = Math.max(5, Math.round(left * 0.55));
+  const rir = flags.deload ? 3 : energy <= 2 ? 3 : energy >= 5 ? 1 : 2;
 
   while (left >= 2 && plan.length < 8) {
     let m = null, best = -1;
@@ -176,7 +189,7 @@ export function generateLocal(checkin) {
     const want = BIG.has(m) && (alloc[m] || 0) < (m === 'shoulders' ? 0.1 : 2) ? 'c' : 'i';
     const cands = pool.filter(e => e.primary === m && !usedId.has(e.id) && !usedPat.has(e.pattern));
     if (!cands.length) { dead.add(m); continue; }
-    const ex = cands.map((e, i) => ({ e, s: (e.kind === want ? 3.5 : 0) + (used[e.id] ? 1 + Math.min(2, used[e.id] * 0.5) : 0) - i * 0.05 })).sort((a, b) => b.s - a.s)[0].e;
+    const ex = cands.map((e, i) => ({ e, s: (e.kind === want ? 3.5 : 0) + (used[e.id] ? 1 + Math.min(2, used[e.id] * 0.5) : 0) - (capped.has(e.id) ? 6 : 0) - (stalled.has(e.id) ? 2.5 : 0) - i * 0.05 })).sort((a, b) => b.s - a.s)[0].e;
     const n = Math.min(left, ex.kind === 'c' && energy >= 4 && budget >= 16 ? 4 : 3);
     const comp = ex.kind === 'c';
     const range = comp ? [6, 10] : (m === 'calves' || m === 'abs' ? [10, 20] : [10, 15]);
@@ -194,6 +207,10 @@ export function generateLocal(checkin) {
   if (short.length) why.push(`${short.map(x => `${MUSCLE_NAME[x.m]} (${fmt(x.done)}/${x.target} sets)`).join(' and ')} ${short.length > 1 ? 'are' : 'is'} furthest behind this week, so they lead.`);
   if (capOK && cF < 1) why.push(`You've finished ${Math.round(cap0.completion * 100)}% of prescribed sets lately, so this is sized to what you actually do.`);
   else if (capOK && cap0.completion >= 0.98) why.push(`You've completed everything prescribed in your last ${cap0.n} sessions, so there's one more set than your usual.`);
+  if (flags.deload?.active) why.push(`Lighter week, day ${flags.deload.day} of 7: about half the sets, 3 reps in reserve.`);
+  else if (flags.deload) why.push(`Lighter week: ${flags.deload.weeks} straight weeks of full training${flags.deload.falling.length ? ` and ${flags.deload.falling.slice(0, 2).join(', ')} slipping` : ''}. About half the sets, 3 reps in reserve, then rebuild.`);
+  const swapped = [...capped, ...stalled].filter(id => !usedId.has(id) && type.m.includes(exById(id)?.primary)).map(id => exById(id)?.name).filter(Boolean);
+  if (swapped.length) why.push(`Rested ${swapped.slice(0, 3).join(', ')} (${capped.size ? 'maxed out or ' : ''}no progress lately) for a variation.`);
   if (felt === 'crushed') why.push('You said the last session crushed you, so volume is pulled back a notch.');
   if (felt === 'easy') why.push('You said the last session was too easy, so there is a set more.');
   if (energy <= 2) why.push(`Energy ${energy}/5: volume trimmed, leave ~3 reps in the tank.`);
@@ -201,7 +218,7 @@ export function generateLocal(checkin) {
   if (sleep < 6) why.push(`${sleep}h sleep: fewer sets, same quality.`);
   if (tight) why.push('Short on time: rests tightened.');
   if ((checkin.sore || []).length) why.push(`Working around sore ${checkin.sore.map(m => MUSCLE_NAME[m].toLowerCase()).join(', ')}.`);
-  return { title: `${type.name} · ${estMinutes(exercises)} min`, source: 'quick', rationale: why.join(' ') || 'Balanced session against your weekly volume targets.', exercises };
+  return { title: `${flags.deload ? 'Lighter ' : ''}${type.name} · ${estMinutes(exercises)} min`, ...(flags.deload ? { deload: true } : {}), source: 'quick', rationale: why.join(' ') || 'Balanced session against your weekly volume targets.', exercises };
 }
 
 // ---------- plates & warm-ups ----------
@@ -221,4 +238,39 @@ export function warmups(work, isBarbell) {
   const bar = +S.gear.barWeight || 45, r5 = x => Math.max(isBarbell ? bar : 5, Math.round(x / 5) * 5);
   const steps = [[0.4, 8], [0.6, 5], [0.8, 3]].map(([p, r]) => ({ w: r5(work * p), r }));
   return steps.filter((s, i) => s.w < work && (i === 0 || s.w > steps[i - 1].w));
+}
+
+// ---------- progress flags: what a coach watching the log would notice ----------
+// stalls: a lift done 3+ times recently with no better top set in its last 3 sessions.
+// capped: a lift stuck at the equipment's heaviest load with reps running past ~20.
+// deload: 5+ straight training weeks with lifts slipping or sessions rated hard, or 8+ weeks regardless.
+export function trainingFlags(now = Date.now()) {
+  const ws = lifts().filter(w => w.start > now - 56 * DAY), by = {};
+  for (const w of ws) for (const e of w.exercises) {
+    const ds = doneSets(e); if (!ds.length) continue;
+    const top = Math.max(...ds.map(s => +s.w || 0)), reps = ds.filter(s => (+s.w || 0) === top).reduce((a, s) => a + +s.r, 0);
+    (by[e.exId] = by[e.exId] || []).push({ start: w.start, top, reps, sets: ds, hi: e.repRange?.[1] });
+  }
+  const better = (a, b) => a.top > b.top || (a.top === b.top && a.reps > b.reps);
+  const stalls = [], capped = [], falling = [];
+  for (const [id, ss] of Object.entries(by)) {
+    const ex = exById(id), last = ss[ss.length - 1], cap = loadCap(ex);
+    if (cap < Infinity && last.top >= cap && last.sets.some(s => +s.r >= Math.max(20, (last.hi || 15) + 5))) { capped.push({ id, name: ex.name, txt: `${fmt(last.top)}×${last.sets.map(s => s.r).join('/')}` }); continue; }
+    if (ss.length < 3 || last.start < now - 21 * DAY) continue;
+    const tail = ss.slice(-3), before = ss.slice(0, -3), ref = before.length ? before.reduce((b, x) => better(x, b) ? x : b) : tail[0];
+    const moved = (before.length ? tail : tail.slice(1)).some(x => better(x, ref));
+    if (!moved) stalls.push({ id, name: ex.name, txt: tail.map(x => `${fmt(x.top) || 'BW'}×${x.sets.filter(s => (+s.w || 0) === x.top).map(s => s.r).join('/')}`).join(' → ') });
+    if (better(tail[0], last) && (tail[0].top > last.top || tail[0].reps - last.reps >= 2)) falling.push(ex.name);
+  }
+  // straight training weeks: 7-day blocks back from now with at least half the usual hard sets
+  const weekSets = k => ws.filter(w => w.start > now - (k + 1) * 7 * DAY && w.start <= now - k * 7 * DAY).reduce((a, w) => a + w.exercises.reduce((b, e) => b + doneSets(e).length, 0), 0);
+  const all = Array.from({ length: 8 }, (_, k) => weekSets(k)), typ = [...all].sort((a, b) => b - a)[2] || 0;
+  // A deload already taken: sessions titled or explained as one. It runs 7 days from its first session, and the streak restarts after it.
+  const dls = lifts().filter(w => w.start > now - 28 * DAY && w.start <= now && (w.deload || /\bde-?load|\blighter\b/i.test(w.title || ''))).map(w => w.start);
+  const lastDl = dls.length ? Math.max(...dls) : 0, dlStart = lastDl ? Math.min(...dls.filter(t => t > lastDl - 7 * DAY)) : 0;
+  if (dlStart && now - dlStart < 7 * DAY) return { stalls, capped, deload: { active: true, day: Math.floor((now - dlStart) / DAY) + 1, weeks: 0, falling, hard: 0 } };
+  let weeks = 0; while (weeks < 8 && typ > 0 && all[weeks] >= typ * 0.5 && !(lastDl && now - (weeks + 1) * 7 * DAY < lastDl)) weeks++;
+  const hard = lifts().slice(-4).filter(w => ['hard', 'crushed'].includes(w.post?.effort)).length;
+  const deload = weeks >= 8 || (weeks >= 5 && (falling.length >= 2 || hard >= 3)) ? { weeks, falling, hard } : null;
+  return { stalls, capped, deload };
 }

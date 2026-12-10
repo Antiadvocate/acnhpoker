@@ -5,7 +5,7 @@ import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, gene
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
 import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
-import { mantraFor, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
+import { mantraFor, voiced, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
 import { cleanClip, echoPlayer, chime, unlockAudio } from './voice.js';
 import { addPhotos, loadPhoto, photoUrl, removePhoto, randomPhoto } from './photos.js';
 import { syncNutrition, importNutritionBackup, nutritionKey, nutritionView, NUTRITION_URL } from './nutrition.js';
@@ -268,7 +268,7 @@ function mantraBox(e, ei, si) {
   const say = `<p class="say">“${esc(line)}”</p>`, skip = '<button class="link dim" data-a="mantraSkip" data-ei="' + ei + '" data-si="' + si + '">Skip</button>';
   const go = l => `<button class="btn primary sm" data-a="mantraGo" data-ei="${ei}" data-si="${si}">${l}</button>`;
   const body = {
-    idle: `<div class="eyebrow acc">Before set ${si + 1}, say it</div>${say}<div class="row">${go('Say it')}${skip}</div>`,
+    idle: `<div class="eyebrow acc">Before set ${si + 1}, say it${saidTxt()}</div>${say}<div class="row">${go('Say it')}${skip}</div>`,
     opening: `<div class="eyebrow"><span class="spin"></span> Opening mic…</div>${say}<div class="row"><button class="btn ghost sm" data-a="mantraCancel">Cancel</button></div>`,
     listening: `<div class="eyebrow acc"><span class="dot"></span> Listening, go</div>${say}<div class="meter"><i id="mlevel${ei}"></i></div><div class="row"><button class="btn ghost sm" data-a="mantraCancel">Cancel</button></div>`,
     checking: `<div class="eyebrow acc"><span class="spin"></span> Checking</div>${say}`,
@@ -293,7 +293,7 @@ function frameHtml() {
   const status = { opening: '<span class="spin"></span> Opening mic…', listening: '<span class="dot"></span> Listening, go', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Go.', miss: m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything', error: esc(m.err) }[m.phase];
   const bg = url ? ` style="background-image:url('${url}')"` : '';
   return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
-    <span class="muted small">${esc(e.name)} · set ${m.si + 1}</span><p class="say">“${esc(mantraFor(e, s))}”</p><div class="mstat">${status}</div>
+    <span class="muted small">${esc(e.name)} · set ${m.si + 1}${saidTxt()}</span><p class="say">“${esc(mantraFor(e, s))}”</p><div class="mstat">${status}</div>
     ${m.phase === 'listening' ? `<div class="meter"><i id="mlevelf"></i></div>` : ''}
     <div class="row">${/miss|error/.test(m.phase) ? btn('mantraGo', 'Again', 'primary') + btn('mantraSkip', 'Skip', 'ghost') : m.phase === 'ok' ? '' : btn('mantraCancel', 'Not yet', 'ghost') + btn('mantraSkip', 'Skip', 'ghost')}</div></div></div>`;
 }
@@ -362,7 +362,14 @@ const CKIND = { walk: 'Incline walk', run: 'Run', row: 'Row', other: 'Cardio' };
 const cGap = () => +S.mantra.cardioGap || 45;
 const cElapsed = c => ((c.end || Date.now()) - c.start) / 1000;
 // The line for the next mantra: the coach's lines in order (repeating), else the athlete's own mantra.
-const cLine = c => c.lines?.length ? c.lines[(c.said + c.skipped) % c.lines.length] : S.mantra.text.trim();
+const cLine = c => voiced(c.lines?.length ? c.lines[(c.said + c.skipped) % c.lines.length] : S.mantra.text.trim());
+// Evidence for the line: every time it was said out loud and the set or interval followed.
+function saidCount() {
+  let n = 0;
+  for (const w of [...S.workouts, S.active].filter(Boolean)) { for (const e of w.exercises || []) for (const s of e.sets || []) if (s.said && s.said !== 'skipped') n++; n += +w.cardio?.mantra?.said || 0; }
+  return n + (+S.activeCardio?.said || 0);
+}
+const saidTxt = () => { const n = saidCount(); return n ? ` · said ${n} time${n > 1 ? 's' : ''} so far` : ''; };
 const cRx = k => [k.where, k.min && `${k.min} min`, k.incline && `incline ${k.incline}%`, k.speed && `${k.speed} mph`].filter(Boolean).join(' · ');
 const segWhat = x => [x.speed && `${x.speed} mph`, x.incline && `${x.incline}%`].filter(Boolean).join(' · ');
 const segRx = segs => segs.map(x => `${x.label} ${clock(x.sec)}${x.speed ? ` @${x.speed}` : ''}${x.incline ? `/${x.incline}%` : ''}`).join(', ').slice(0, 400);
@@ -439,7 +446,7 @@ function cframeHtml() {
   const url = c.img ? photoUrl(c.img) : '', bg = url ? ` style="background-image:url('${url}')"` : '', sa = segAt(c, cElapsed(c));
   const status = { opening: '<span class="spin"></span> Opening mic…', listening: '<span class="dot"></span> Listening, go', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Keep going.', miss: `${m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything'} · listening again`, error: esc(m.err) }[m.phase];
   return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
-    <span class="muted small">${esc(c.plan?.name || CKIND[c.kind])} · <span id="cel2" class="num">${clock(cElapsed(c))}</span>${sa?.seg ? ` · ${esc(sa.seg.label)} <span id="segleft2" class="num">${clock(sa.left)}</span>` : ''}</span><p class="say">“${esc(c.line || cLine(c))}”</p><div class="mstat">${status}</div>
+    <span class="muted small">${esc(c.plan?.name || CKIND[c.kind])} · <span id="cel2" class="num">${clock(cElapsed(c))}</span>${sa?.seg ? ` · ${esc(sa.seg.label)} <span id="segleft2" class="num">${clock(sa.left)}</span>` : ''}${saidTxt()}</span><p class="say">“${esc(c.line || cLine(c))}”</p><div class="mstat">${status}</div>
     ${m.phase === 'listening' ? '<div class="meter"><i id="mlevelc"></i></div>' : ''}
     <div class="row">${m.phase === 'error' ? '<button class="btn primary" data-a="cardioAgain">Try again</button>' : ''}${m.phase === 'ok' ? '' : '<button class="btn ghost" data-a="cardioSkip">Skip</button>'}</div></div></div>`;
 }
@@ -642,6 +649,7 @@ function vYou() {
   <section class="card"><h2>Mantra</h2>
     <button class="check ${S.mantra.on ? 'on' : ''}" data-a="toggle" data-path="mantra.on"><i></i>Say it out loud before every set</button>
     ${S.mantra.on ? `<label class="field"><span>Your mantra</span><input data-bind="mantra.text" value="${esc(S.mantra.text)}" placeholder="I will do this"></label>
+    <div class="field"><span>Say it as</span>${chips('mantra.voice', [['i', 'I … (first person)'], ['you', 'You … (as a coach would)']], S.mantra.voice || 'i')}<span class="muted small">Same words, turned around: “I will do this” becomes “You will do this”. Applies to the coach's lines too. Small studies find saying it to yourself as “you” steadies people under pressure a little more than “I”; try both.</span></div>
     <button class="check ${S.mantra.auto ? 'on' : ''}" data-a="toggle" data-path="mantra.auto"><i></i>Start listening when rest runs out</button>
     <button class="check ${S.mantra.echo ? 'on' : ''}" data-a="toggle" data-path="mantra.echo"><i></i>Play it back in my voice through the set</button>
     ${S.mantra.echo ? `<div class="field"><span>Seconds between replays</span>${chips('mantra.gap', [[3, '3'], [5, '5'], [8, '8'], [12, '12'], [20, '20']], S.mantra.gap)}<span class="muted small">The clip that just passed, with room noise stripped out on the phone, replays until you tick the set off, or in timed cardio until the next mantra.</span></div>` : ''}
@@ -723,7 +731,7 @@ async function keepAwake() { try { if (((S.active && ui.view === 'workout') || (
 // ================= workout helpers =================
 function startWorkout(plan) {
   if (S.active && !confirm('A workout is already in progress. Replace it?')) return;
-  S.active = { id: uid(), title: plan.title, source: plan.source || 'custom', rationale: plan.rationale || '', start: Date.now(), checkin: JSON.parse(JSON.stringify(checkin())), exercises: JSON.parse(JSON.stringify(plan.exercises)), timer: null, planned: plan.exercises.length ? { sets: plan.exercises.reduce((a, e) => a + e.sets.length, 0), est: estMinutes(plan.exercises) } : null };
+  S.active = { id: uid(), title: plan.title, source: plan.source || 'custom', rationale: plan.rationale || '', ...(plan.deload ? { deload: true } : {}), start: Date.now(), checkin: JSON.parse(JSON.stringify(checkin())), exercises: JSON.parse(JSON.stringify(plan.exercises)), timer: null, planned: plan.exercises.length ? { sets: plan.exercises.reduce((a, e) => a + e.sets.length, 0), est: estMinutes(plan.exercises) } : null };
   ui.view = 'workout'; closeSheet(); save(); render(); keepAwake(); window.scrollTo(0, 0); allowAlerts();
 }
 const tplToPlan = t => ({ title: t.name, source: 'template', rationale: '', exercises: t.exercises.map(e => Object.assign(makeExercise(e.exId, +e.sets || 3, e.repRange || [8, 12], 2, e.restSec || 120), e.mantra ? { mantra: e.mantra } : {})) });

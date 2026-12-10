@@ -112,6 +112,7 @@ const RAW = [
   ['Glute Bridge (Barbell)', 'glutes', ['hamstrings'], ['barbell'], 'c', 'thrust', 'bb'],
 
   ['Standing Calf Raise (Dumbbell)', 'calves', [], ['dumbbells'], 'i', 'calf', 'db'],
+  ['Single Leg Calf Raise (Dumbbell)', 'calves', [], ['dumbbells'], 'i', 'calf1', 'db'],
   ['Standing Calf Raise (Barbell)', 'calves', [], ['barbell', 'rack'], 'i', 'calf', 'bb'],
   ['Calf Press (Leg Press)', 'calves', [], ['leg_press'], 'i', 'calf', 'machine'],
   ['Seated Calf Raise (Dumbbell)', 'calves', [], ['dumbbells', 'bench'], 'i', 'calf-seated', 'db'],
