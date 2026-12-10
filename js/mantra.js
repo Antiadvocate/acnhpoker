@@ -71,10 +71,13 @@ export async function record(opts = {}) {
 // Resolves to { blob, format } once speech has started and then gone quiet, or null if nobody spoke.
 // ctx: an AudioContext already unlocked by a tap. iOS keeps a context made outside a tap suspended, and a
 // suspended one reads silence; without a running one, record a fixed few seconds instead of listening for the end.
-function recordOnce({ onLevel, ctx: shared, maxMs = 8000, quietMs = 900, waitMs = 6000, blindMs = 3500 } = {}) {
+// words: how many words the line has. Speech is never cut before a slow-ish reading of it would end,
+// pauses up to quietMs are allowed, and onReady fires only once the mic is really recording.
+function recordOnce({ onLevel, onReady, ctx: shared, words = 4, quietMs = 1200, waitMs = 7000 } = {}) {
+  const minSpeech = 400 + words * 380, maxMs = Math.max(9000, 2500 + words * 900), blindMs = Math.max(3500, 1500 + words * 550);
   if (!navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) return Promise.reject(new Error('This browser cannot record audio.'));
   return new Promise((resolve, reject) => {
-    let stream, rec, ctx, src, own = false, raf, timer, done = false, spoke = false, lastLoud = 0, t0 = 0, peak = 0;
+    let stream, rec, ctx, src, own = false, raf, timer, done = false, spoke = false, lastLoud = 0, t0 = 0, peak = 0, firstLoud = 0;
     const chunks = [], me = {};
     const cleanup = () => { cancelAnimationFrame(raf); clearTimeout(timer); try { src?.disconnect(); if (own) ctx?.close(); } catch { /* closed */ } stream?.getTracks().forEach(t => t.stop()); if (current === me) current = null; session('playback'); };
     // Keeping: wait for the recorder's last data, but never more than 1.5 s (the phone doesn't always say it stopped).
@@ -99,21 +102,22 @@ function recordOnce({ onLevel, ctx: shared, maxMs = 8000, quietMs = 900, waitMs 
       ctx = shared?.state === 'running' ? shared : null;
       if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); own = true; await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 300))]); } catch { ctx = null; } }
       if (done) return;
-      if (!ctx || ctx.state !== 'running') { spoke = true; onLevel?.(0.5, true); timer = setTimeout(() => finish(true), blindMs); return; }
+      if (!ctx || ctx.state !== 'running') { spoke = true; onReady?.(); onLevel?.(0.5, true); timer = setTimeout(() => finish(true), blindMs); return; }
       const an = ctx.createAnalyser(); an.fftSize = 1024; src = ctx.createMediaStreamSource(stream); src.connect(an);
       const buf = new Float32Array(an.fftSize);
-      let floor = 0.01; t0 = performance.now();
+      let floor = 1, learnt = 0; t0 = performance.now(); onReady?.();
       const loop = () => {
         if (done) return;
         an.getFloatTimeDomainData(buf);
         let sum = 0; for (const v of buf) sum += v * v;
         const rms = Math.sqrt(sum / buf.length), now = performance.now(); peak = Math.max(peak, rms);
         if (!peak && now - t0 > 1200) return finish(false, DEAD);
-        if (now - t0 < 300) floor = Math.min(0.05, Math.max(floor, rms * 1.2)); // learn the room for the first moment (gym noise, music)
-        const loud = rms > Math.max(0.02, floor * 2.2);
-        if (loud) { if (!spoke) spoke = true; lastLoud = now; }
+        // learn the room from its quietest moment in the first 0.4 s, so talking straight away isn't taken for noise
+        if (now - t0 < 400 && rms > 0) { floor = Math.min(floor, rms); learnt = 1; }
+        const room = learnt ? Math.min(0.03, floor * 1.5) : 0.01, loud = rms > Math.max(0.015, room * 2.2);
+        if (loud) { if (!spoke) { spoke = true; firstLoud = now; } lastLoud = now; }
         onLevel?.(Math.min(1, rms * 8), spoke);
-        if (spoke && now - lastLoud > quietMs) return finish(true);
+        if (spoke && now - lastLoud > quietMs && now - firstLoud > minSpeech) return finish(true);
         if (!spoke && now - t0 > waitMs) return finish(false);
         if (now - t0 > maxMs) return finish(true);
         raf = requestAnimationFrame(loop);

@@ -246,7 +246,8 @@ function mantraBox(e, ei, si) {
   const go = l => `<button class="btn primary sm" data-a="mantraGo" data-ei="${ei}" data-si="${si}">${l}</button>`;
   const body = {
     idle: `<div class="eyebrow acc">Before set ${si + 1}, say it</div>${say}<div class="row">${go('Say it')}${skip}</div>`,
-    listening: `<div class="eyebrow acc"><span class="dot"></span> Listening</div>${say}<div class="meter"><i id="mlevel${ei}"></i></div><div class="row"><button class="btn ghost sm" data-a="mantraCancel">Cancel</button></div>`,
+    opening: `<div class="eyebrow"><span class="spin"></span> Opening mic…</div>${say}<div class="row"><button class="btn ghost sm" data-a="mantraCancel">Cancel</button></div>`,
+    listening: `<div class="eyebrow acc"><span class="dot"></span> Listening, go</div>${say}<div class="meter"><i id="mlevel${ei}"></i></div><div class="row"><button class="btn ghost sm" data-a="mantraCancel">Cancel</button></div>`,
     checking: `<div class="eyebrow acc"><span class="spin"></span> Checking</div>${say}`,
     miss: `<div class="eyebrow">${m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything'}</div>${say}<div class="row">${go('Again')}${skip}</div>`,
     error: `<div class="eyebrow">${esc(m.err)}</div>${say}<div class="row">${go('Try again')}${skip}</div>`,
@@ -254,7 +255,8 @@ function mantraBox(e, ei, si) {
   return `<div class="mantra ${m.phase}">${body}</div>`;
 }
 // Full-frame picture while you say it: one of your mantra photos, a new random one each set.
-const FRAME = new Set(['listening', 'checking', 'miss', 'error', 'ok', 'fade']);
+const wordCount = t => String(t || '').trim().split(/\s+/).filter(Boolean).length || 4;
+const FRAME = new Set(['opening', 'listening', 'checking', 'miss', 'error', 'ok', 'fade']);
 // Once it's heard: the words go, the picture stays through one playback of your voice, then fades out.
 const HOLD_MAX = 9000, FADE_MS = 1400;
 async function holdThenFade(first, set, still) {
@@ -265,7 +267,7 @@ function frameHtml() {
   const m = ui.mg, e = m && S.active?.exercises[m.ei], s = e?.sets[m.si];
   if (!s || !s.img || !FRAME.has(m.phase)) return '';
   const url = photoUrl(s.img), btn = (a, l, c = '') => `<button class="btn ${c}" data-a="${a}" data-ei="${m.ei}" data-si="${m.si}">${l}</button>`;
-  const status = { listening: '<span class="dot"></span> Listening', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Go.', miss: m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything', error: esc(m.err) }[m.phase];
+  const status = { opening: '<span class="spin"></span> Opening mic…', listening: '<span class="dot"></span> Listening, go', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Go.', miss: m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything', error: esc(m.err) }[m.phase];
   const bg = url ? ` style="background-image:url('${url}')"` : '';
   return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
     <span class="muted small">${esc(e.name)} · set ${m.si + 1}</span><p class="say">“${esc(mantraFor(e, s))}”</p><div class="mstat">${status}</div>
@@ -288,9 +290,10 @@ async function listenFor(ei, si) {
   const id = w.id, line = mantraFor(e, s), set = (phase, x = {}) => { ui.mg = { ei, si, phase, ...x }; paintMantra(ei); };
   if (S.mantra.imgs.length && !S.mantra.imgs.includes(s.img)) { s.img = randomPhoto(); await loadPhoto(s.img); }
   if (!S.ai.key) return set('error', { err: 'Add your OpenRouter key under You to check it by voice' });
-  set('listening');
+  set('opening');
   try {
-    const clip = await record({ ctx: actx, onLevel: v => { for (const b of [$('#mlevel' + ei), $('#mlevelf')]) if (b) b.style.width = Math.round(v * 100) + '%'; } });
+    const clip = await record({ ctx: actx, words: wordCount(line), onReady: () => { if (ui.mg?.ei === ei && ui.mg.si === si && ui.mg.phase === 'opening') { set('listening'); navigator.vibrate?.(30); } },
+      onLevel: v => { for (const b of [$('#mlevel' + ei), $('#mlevelf')]) if (b) b.style.width = Math.round(v * 100) + '%'; } });
     if (S.active?.id !== id || s.said) return;
     if (!clip) return set('miss', { heard: '' });
     set('checking');
@@ -411,7 +414,7 @@ function vCardio() {
 function cframeHtml() {
   const m = ui.cm, c = S.activeCardio; if (!m || !c) return '';
   const url = c.img ? photoUrl(c.img) : '', bg = url ? ` style="background-image:url('${url}')"` : '', sa = segAt(c, cElapsed(c));
-  const status = { listening: '<span class="dot"></span> Listening', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Keep going.', miss: `${m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything'} · listening again`, error: esc(m.err) }[m.phase];
+  const status = { opening: '<span class="spin"></span> Opening mic…', listening: '<span class="dot"></span> Listening, go', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Keep going.', miss: `${m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything'} · listening again`, error: esc(m.err) }[m.phase];
   return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
     <span class="muted small">${esc(c.plan?.name || CKIND[c.kind])} · <span id="cel2" class="num">${clock(cElapsed(c))}</span>${sa?.seg ? ` · ${esc(sa.seg.label)} <span id="segleft2" class="num">${clock(sa.left)}</span>` : ''}</span><p class="say">“${esc(c.line || cLine(c))}”</p><div class="mstat">${status}</div>
     ${m.phase === 'listening' ? '<div class="meter"><i id="mlevelc"></i></div>' : ''}
@@ -424,7 +427,7 @@ function mantraDone(c) { if (c.curHk != null) c.hk = c.curHk; c.next = nextDue(c
 async function promptCardio() {
   const c = S.activeCardio; if (!c || ui.cm || listening() || !S.mantra.on || !cLine(c)) return;
   stopEcho(); ensureAudio(); c.line = cLine(c); c.curHk = hardList(c).length ? nextDue(c).k : null;
-  ui.cm = { phase: 'listening' };
+  ui.cm = { phase: 'opening' };
   if (S.mantra.imgs.length) { c.img = randomPhoto(); await loadPhoto(c.img); }
   paintCframe(); beep(); await new Promise(r => setTimeout(r, 750)); // heard, not just seen; then the mic opens
   cardioAttempt(c.id);
@@ -433,9 +436,10 @@ async function cardioAttempt(id) {
   const set = (phase, x = {}) => { ui.cm = { phase, ...x }; paintCframe(); }, live = () => S.activeCardio?.id === id && ui.cm;
   if (!live()) return;
   if (!S.ai.key) return set('error', { err: 'Add your OpenRouter key under You to check it by voice' });
-  set('listening');
+  set('opening');
   try {
-    const clip = await record({ ctx: actx, onLevel: v => { const b = $('#mlevelc'); if (b) b.style.width = Math.round(v * 100) + '%'; } });
+    const clip = await record({ ctx: actx, words: wordCount(S.activeCardio.line || cLine(S.activeCardio)), onReady: () => { if (live() && ui.cm.phase === 'opening') { set('listening'); navigator.vibrate?.(30); } },
+      onLevel: v => { const b = $('#mlevelc'); if (b) b.style.width = Math.round(v * 100) + '%'; } });
     if (!live()) return;
     let heard = '';
     if (clip) {
@@ -714,6 +718,20 @@ function summarySheet(w, prs) {
   <button class="btn ghost wide" data-a="ask" data-q="Debrief the session I just finished, using my post-workout notes and conditions as well as the numbers. What went well, what the numbers say, and exactly what to do next time for each lift.">Get a coach debrief</button>`);
 }
 
+// After logging cardio: how it went, and a debrief that covers the whole day when you also lifted.
+function cardioSummary2(w) {
+  if (!w) return toast('Cardio logged');
+  const c = w.cardio, liftedToday = S.workouts.some(x => x !== w && x.exercises?.length && dayKey(x.start) === dayKey(w.start));
+  const q = liftedToday
+    ? "Debrief today's training: the lifting session and the cardio I just finished, using my post-session notes and how each felt as well as the numbers. What went well, what the numbers say (for the cardio: plan vs what I got through, pace, heart rate), and exactly what to do next time."
+    : "Debrief the cardio session I just finished, using my post-session notes and how it felt as well as the numbers: plan vs what I got through, pace, heart rate, mantras. What went well, what it says about my conditioning, and exactly what to do next time.";
+  const tile = (l, v, u = '') => v ? `<div class="tile"><span>${l}</span><b>${v}<small>${u}</small></b></div>` : '';
+  openSheet(`<div class="eyebrow">Logged</div><h2>${esc(w.title)}</h2>
+  <div class="tiles">${tile('Time', fmt(c.min), ' min')}${tile('Distance', c.dist && fmt(c.dist), ' mi')}${tile('Avg HR', c.hr)}${tile('Plan', c.plan && c.done ? `${c.done.segs}/${c.plan.segs}` : '', ' segments')}</div>
+  ${postForm(w)}
+  <button class="btn primary big" data-a="closeSheet">Done</button>
+  <button class="btn ghost wide" data-a="ask" data-q="${esc(q)}">${liftedToday ? "Debrief today's training" : 'Get a coach debrief'}</button>`);
+}
 const EFFORT = [['easy', 'Too easy'], ['right', 'About right'], ['hard', 'Hard'], ['crushed', 'Crushed me']];
 const CONDITIONS = ['Felt strong', 'Good pump', 'Low energy', 'Poor sleep', 'Fasted', 'Under-ate', 'Stressed', 'Rushed', 'Distracted', 'Cold garage', 'Hot garage', 'Joint pain', 'Sore going in'];
 function postForm(w) {
@@ -920,7 +938,7 @@ const A = {
     ensureAudio();
     const w = S.active, ex = w.exercises[el.dataset.ei], si = +el.dataset.si, s = ex.sets[si];
     if (s.done) { s.done = false; save(); return render(); }
-    if (needsMantra(ex, s)) { const ei = +el.dataset.ei; if (!(ui.mg?.ei === ei && ui.mg.si === si && /listening|checking/.test(ui.mg.phase))) { toast('Say your mantra first.', 1800); const cur = ex.sets.findIndex(x => !x.done); listenFor(ei, cur === si ? si : cur); } return; }
+    if (needsMantra(ex, s)) { const ei = +el.dataset.ei; if (!(ui.mg?.ei === ei && ui.mg.si === si && /opening|listening|checking/.test(ui.mg.phase))) { toast('Say your mantra first.', 1800); const cur = ex.sets.findIndex(x => !x.done); listenFor(ei, cur === si ? si : cur); } return; }
     const lp = lastPerf(ex.exId), pv = lp?.sets[si];
     if (!(+s.r > 0)) { if (+s.t > 0) s.r = String(s.t); else if (pv) s.r = String(pv.r); else { toast('Enter your reps first'); el.parentNode.querySelectorAll('input')[1]?.focus(); return; } }
     if (s.w === '' && pv && +pv.w > 0) s.w = fmt(pv.w);
@@ -975,9 +993,10 @@ const A = {
     const c = ui.cardio, min = +c.min; if (!(min > 0)) return toast('How many minutes?');
     const lv = c.live && S.activeCardio?.id === c.live ? S.activeCardio : null;
     const end = lv ? lv.end : c.date && c.date !== dayKey() ? new Date(c.date + 'T12:00').getTime() : Date.now();
+    const had = new Set(S.workouts);
     addWorkout({ id: uid(), title: c.kind === 'run' ? 'Run' : c.kind === 'row' ? 'Row' : c.kind === 'walk' ? 'Incline walk' : 'Cardio', source: 'cardio', start: lv ? lv.start : end - min * 6e4, end, exercises: [], cardio: { ...(lv && (lv.said || lv.skipped) ? { mantra: { said: lv.said, skipped: lv.skipped } } : {}), ...(lv?.plan ? { plan: { kind: lv.kind, name: lv.plan.name || '', min: lv.plan.min, rx: lv.plan.segs ? segRx(lv.plan.segs) : cRx({ ...lv.plan, min: 0 }), segs: lv.plan.segs?.length || 1, hard: hardList(lv).length }, done: lv.done || progress(lv) } : {}), kind: c.kind, min, dist: +c.dist || 0, incline: +c.incline || 0, speed: +c.speed || 0, hr: +c.hr || 0, cal: +c.cal || 0 } });
     if (lv) S.activeCardio = null;
-    save(); closeSheet(); render(); toast(`${c.kind === 'run' ? 'Run' : 'Cardio'} logged`);
+    save(); closeSheet(); render(); cardioSummary2(S.workouts.find(x => !had.has(x)));
   },
   // history
   histOpen(el) { historySheet(el.dataset.id); },
