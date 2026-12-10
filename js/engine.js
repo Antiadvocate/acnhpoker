@@ -39,8 +39,11 @@ export function recommend(checkin) {
   const behindTxt = behind.map(x => `${MUSCLE_NAME[x.m]} ${fmt(x.done)}/${x.target}`).join(' · ');
   const goal = +S.profile.daysPerWeek;
   if (liftedToday) return { kind: 'walk', focus, head: 'You already lifted today', detail: 'Growth happens between sessions. Incline walk if you want to move; otherwise eat and be done.' };
+  const sleep = +checkin.sleep || 0, short = sleep > 0 && sleep < 5, low = sleep > 0 && sleep < 6;
+  if (short && lifts7 >= goal) return { kind: 'walk', focus, head: 'Walk or rest', detail: `${fmt(sleep)} h sleep and ${lifts7}/${goal} lifts already this week. Nothing to gain from lifting today; an easy walk or nothing.` };
+  if (short) return { kind: 'either', focus, head: 'Short night: light lift or walk', detail: `${fmt(sleep)} h sleep. Fewer sets at the same quality, or an incline walk${behindTxt ? `. Behind on ${behindTxt}` : ''}.` };
   if (lifts7 >= goal && goal >= 5) return { kind: 'walk', focus, head: 'Walk day', detail: `${lifts7} lifts in the last 7 days. More isn't more. Incline walk.` };
-  if (lifts7 >= goal) return { kind: 'either', focus, head: `Bonus ${SESSION_TYPES[focus].name.toLowerCase()} session, or walk`, detail: `You've hit ${lifts7}/${goal} lifts this week. A short extra session is fine if recovery is good${behindTxt ? ` — still short on ${behindTxt}` : ''}.` };
+  if (lifts7 >= goal) return { kind: 'either', focus, head: low ? 'Walk day' : `Bonus ${SESSION_TYPES[focus].name.toLowerCase()} session, or walk`, detail: low ? `You've hit ${lifts7}/${goal} lifts this week and slept ${fmt(sleep)} h. Walk today; the extra lift can wait.` : `You've hit ${lifts7}/${goal} lifts this week. A short extra session is fine if recovery is good${behindTxt ? ` — still short on ${behindTxt}` : ''}.` };
   if (checkin.energy === 1 && liftedYesterday) return { kind: 'walk', focus, head: 'Walk today', detail: 'Lifted yesterday and running on fumes. Incline walk, come back tomorrow.' };
   return { kind: 'lift', focus, head: `${SESSION_TYPES[focus].name} day`, detail: behindTxt ? `Furthest behind this week: ${behindTxt} sets.` : 'Weekly volume is on target — maintain and add reps.' };
 }

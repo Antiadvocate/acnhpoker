@@ -162,7 +162,8 @@ function vToday() {
   <section class="card call"><h2>${esc(rec.head)}</h2><p class="muted">${esc(rec.detail)}</p>
     ${callBox(c.call)}
     <button class="btn primary big" data-a="buildAI" ${ui.building ? 'disabled' : ''}>${ui.building ? '<span class="spin"></span> Coach is thinking…' : 'Build with coach'}</button>
-    <div class="row"><button class="btn" data-a="buildQuick">Quick build</button><button class="btn" data-a="dayCall" ${ui.calling ? 'disabled' : ''}>${ui.calling ? '<span class="spin"></span> Deciding…' : c.call ? 'Ask again' : 'Lift or cardio?'}</button></div>
+    <p class="muted small" style="text-align:center;margin:6px 0 0">Decides lift, cardio, both or rest from your stats, then builds it.</p>
+    <div class="row"><button class="btn" data-a="buildQuick">Quick build (lifting, offline)</button></div>
     <button class="cisum" data-a="toggle" data-path="ui.ciOpen" aria-expanded="${!!ui.ciOpen}"><span><b>How you're showing up</b><span class="muted small">${esc(sum)}${(c.note || '').trim() ? ` · “${esc(c.note.trim().slice(0, 40))}${c.note.trim().length > 40 ? '…' : ''}”` : ''}</span></span><span class="chev ${ui.ciOpen ? 'open' : ''}">›</span></button>
     ${ui.ciOpen ? `<div class="ci">
       <div class="field"><span>Energy</span>${chips('today.energy', ENERGY, c.energy)}</div>
@@ -173,7 +174,8 @@ function vToday() {
       <label class="field"><span>Anything the coach should know today?</span><textarea rows="2" data-bind="today.note" placeholder="Short on time, elbow is cranky, want legs, keep it to the multi-gym…">${esc(c.note || '')}</textarea></label>
     </div>` : ''}
   </section>
-  ${d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${(d.exercises.length ? estMinutes(d.exercises) : 0) + (d.cardio?.min || 0)} min${d.exercises.length ? ` · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${d.exercises.length ? planRows(d.exercises) : ''}${d.cardio ? cardioRow(d.cardio).replace('Then: ', d.exercises.length ? 'Then: ' : '') : ''}
+  ${d?.rest ? `<section class="card draft" id="draft"><div class="eyebrow">Coach · rest day</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}
+    <div class="row"><button class="btn" data-a="buildAI" data-force="1" ${ui.building ? 'disabled' : ''}>Train anyway</button><button class="btn" data-a="draftDrop">Got it</button></div></section>` : d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${(d.exercises.length ? estMinutes(d.exercises) : 0) + (d.cardio?.min || 0)} min${d.exercises.length ? ` · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${d.exercises.length ? planRows(d.exercises) : ''}${d.cardio ? cardioRow(d.cardio).replace('Then: ', d.exercises.length ? 'Then: ' : '') : ''}
     <button class="btn primary big" data-a="startDraft">${d.exercises.length ? 'Start workout' : 'Start cardio'}</button><div class="row">${d.exercises.length ? '<button class="btn" data-a="draftTpl">Save as template</button>' : ''}<button class="btn" data-a="draftDrop">Discard</button></div></section>` : ''}
   ${backupDue ? `<section class="card"><h2>Back up your log</h2><p class="muted small">${S.workouts.length} sessions live only in this browser${S.lastBackup ? `, last saved ${dateLabel(S.lastBackup)}` : ' and have never been saved out'}. Clearing site data or a phone restore would take them.</p><div class="row"><button class="btn primary" data-a="exportData">Save a backup file</button><button class="btn" data-a="backupLater">Later</button></div></section>` : ''}
   ${nutritionCard()}
@@ -810,10 +812,10 @@ const A = {
   resume() { ui.view = 'workout'; render(); keepAwake(); },
   minimize() { cancelListen(); ui.mg = null; document.body.classList.remove('lock'); ui.view = null; render(); },
   buildQuick() { S.draft = generateLocal(checkin()); save(); render(); $('#draft')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
-  async buildAI() {
+  async buildAI(el) {
     if (!S.ai.key) return keySheet();
     ui.building = true; render();
-    try { S.draft = await generateAI(checkin()); }
+    try { S.draft = await generateAI(checkin(), !!el?.dataset?.force); }
     catch (e) { toast(e.message + ' Used the quick builder instead.', 5000); S.draft = generateLocal(checkin()); }
     ui.building = false; save(); render(); $('#draft')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   },

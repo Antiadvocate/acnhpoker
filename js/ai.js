@@ -244,14 +244,20 @@ export function planToWorkout(j, source = 'coach') {
   return { title: String(j.title || (cardio && !exercises.length ? 'Cardio' : 'Coach session')).slice(0, 60), source, rationale: String(j.rationale || '').slice(0, 400), exercises, ...(cardio ? { cardio } : {}), est: estMinutes(exercises) + (cardio ? cardio.min : 0) };
 }
 
-export async function generateAI(checkin) {
+const DAYS = ['lift', 'cardio', 'both', 'rest'];
+const buildSchema = force => `{"day": ${force ? '"lift"|"cardio"|"both"' : '"lift"|"cardio"|"both"|"rest"'} (both = lifting, then cardio), ${SCHEMA_EX.slice(1)}, "cardio": null | ${cardioSchema()}}`;
+// Build with coach: decide what today is (lift, cardio, both or rest) from everything, then build it.
+// force: the athlete saw a rest call and wants to train anyway.
+export async function generateAI(checkin, force = false) {
   const text = await chat([
     { role: 'system', content: systemPrompt(checkin) },
-    { role: 'user', content: `Build today's session for the check-in above. Fit the time available including rests. Choose the focus from what is recovered and furthest behind on weekly sets unless a focus was requested. Use loads from my log where they exist. Decide what today should be from recovery, soreness, the week's lifting and cardio, time available and my standing instructions: lifting, cardio, or lifting then cardio. ${CARDIO_RULES} For a cardio-only day, exercises is [] and cardio is set; for lifting only, cardio is null. Cardio can only use machines I own, or a walk/run outside. Reply with ONLY the JSON object: ${schema()}` },
+    { role: 'user', content: `First decide what today should be, then build it. The choices are: lift, cardio, both (lifting, then cardio), or rest. Do not default to lifting: weigh lifts in the last 7 days against my target, hours since each muscle was trained, soreness, energy, sleep last night and this week, resting heart rate and HRV if given, time available, recent session ratings, food, my note for today and my standing instructions. Very short sleep (under about 5 h) is a strong signal against a hard lifting session: prefer cardio, a short light lift, or rest, unless my note says otherwise. Once my weekly lifting target is met, an extra lift needs good recovery to justify it. Pick "both" when lifting fits today and cardio adds something the week needs and the time allows. ${force ? 'I already got a rest call today and want to train anyway: pick lift, cardio or both, sized to what my recovery allows. ' : ''}For lifting: fit the time available including rests and cardio, choose the focus from what is recovered and furthest behind on weekly sets unless a focus was requested, and use loads from my log where they exist. ${CARDIO_RULES} Cardio can only use machines I own, or a walk/run outside. For cardio only, exercises is [] and cardio is set; for lift only, cardio is null; for rest, exercises is [], cardio is null, title is a short headline and rationale cites my numbers. Rationale: 2 sentences max, say why this kind of day. Reply with ONLY the JSON object: ${buildSchema(force)}` },
   ], { json: true, kind: 'build' });
   const j = extractJSON(text);
   if (!j) throw new Error('The model did not return a workout. Try again or pick another model.');
-  return planToWorkout(j);
+  const day = DAYS.includes(j.day) ? j.day : null;
+  if (day === 'rest' && !force && !(j.exercises || []).length && !j.cardio) return { rest: true, day, source: 'coach', title: String(j.title || 'Rest today').slice(0, 60), rationale: String(j.rationale || '').slice(0, 400), exercises: [] };
+  return { ...planToWorkout(j), day };
 }
 
 // One quick answer to "what should I do today?": lift, cardio or rest, from everything in the log.
