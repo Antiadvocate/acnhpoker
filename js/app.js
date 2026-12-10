@@ -70,7 +70,12 @@ async function readCardio(file) {
 
 function nutritionCard() {
   const nv = nutritionView(), bw = +latestWeight() || 0;
-  if (!nv && isNative) return `<section class="card"><h2>Fuel</h2><p class="muted small">Before a workout, type what you've eaten so far under <b>How you're showing up</b> above. The coach reads it with the rest of your check-in.</p></section>`;
+  if (!nv && isNative) {
+    const wk = (S.foodLog || []).filter(x => x.date >= dayKey(Date.now() - 6 * DAY) && x.kcal > 0), avg = k => Math.round(wk.reduce((a, x) => a + x[k], 0) / wk.length);
+    const withP = wk.filter(x => x.p > 0), avgP = withP.length ? Math.round(withP.reduce((a, x) => a + x.p, 0) / withP.length) : 0, bw = +latestWeight() || 0;
+    return `<section class="card"><h2>Fuel</h2><p class="muted small">Type what you've eaten so far under <b>How you're showing up</b> above, before a workout and again later if you like. The coach reads each day next to that day's training.</p>
+    ${wk.length ? `<p class="muted small">Last 7 days: ${wk.length}/7 entered · ${avg('kcal').toLocaleString()} kcal average${avgP ? ` · ${avgP} g protein${bw && U() === 'lb' ? ` (${(avgP / bw).toFixed(2)} g/lb)` : ''}` : ''}.</p>` : ''}</section>`;
+  }
   if (!nv) return `<section class="card"><div class="head"><h2>Fuel</h2><a class="link" href="${NUTRITION_URL}">Open Nutrition ›</a></div><p class="muted small">Log food in your Nutrition app and it shows up here and in what the coach reads. If the two apps are separate home-screen icons they can't see each other's data: export a backup from Nutrition and import it under You → Data.</p></section>`;
   const t = nv.target, d = nv.today, meter = (label, v, goal, unit) => `<div class="fuel"><span>${label}</span><b>${v ?? '—'}<small>${goal ? ` / ${goal}` : ''} ${unit}</small></b><div class="bt"><i style="width:${goal && v ? Math.min(100, v / goal * 100) : 0}%"></i></div></div>`;
   return `<section class="card"><div class="head"><h2>Fuel</h2>${isNative ? '' : `<a class="link" href="${NUTRITION_URL}">Open Nutrition ›</a>`}</div>
@@ -164,6 +169,18 @@ function planRows(exs) {
   return `<ol class="plan">${exs.map(e => `<li><div><b>${esc(e.name)}</b>${musLine(e.exId)}<span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}${e.sets[0]?.w ? ` · ${e.sets[0].w} ${U()}` : ''}</span>${e.note ? `<span class="note">${esc(e.note)}</span>` : ''}</div></li>`).join('')}</ol>`;
 }
 
+// Food typed in on Today: kept per day (the latest numbers win) so the coach can read eating against training.
+const LAST_ATE = [[0, 'Just now'], [1, '1 h ago'], [2, '2 h'], [3, '3 h'], [4, '4 h+'], ['fasted', 'Not yet today']];
+function lastAteChips(f) {
+  const h = +f.lastAteAt > 0 ? (Date.now() - f.lastAteAt) / 36e5 : null, cur = f.fasted ? 'fasted' : h == null ? '' : Math.min(4, Math.round(h));
+  return `<div class="chips">${LAST_ATE.map(([v, l]) => `<button class="chip sm ${String(cur) === String(v) ? 'on' : ''}" data-a="lastAte" data-h="${v}">${l}</button>`).join('')}</div>${h != null && !f.fasted ? `<span class="muted small">Ate around ${new Date(f.lastAteAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })} (about ${fmt(Math.round(h * 2) / 2)} h ago).</span>` : ''}`;
+}
+function syncFood() {
+  const c = checkin(), f = c.food, has = +f.kcal > 0 || +f.p > 0 || +f.c > 0 || +f.f > 0 || f.fasted || +f.lastAteAt > 0;
+  S.foodLog = (S.foodLog || []).filter(x => x.date !== c.date);
+  if (has) S.foodLog.push({ date: c.date, kcal: +f.kcal || 0, p: +f.p || 0, c: +f.c || 0, f: +f.f || 0, ...(f.fasted ? { fasted: true } : {}), ...(+f.lastAteAt > 0 ? { lastAteAt: f.lastAteAt } : {}), at: Date.now() });
+  S.foodLog = S.foodLog.filter(x => x.date >= dayKey(Date.now() - 120 * DAY));
+}
 const ENERGY = [[1, 'Wrecked'], [2, 'Low'], [3, 'OK'], [4, 'Good'], [5, 'Charged']];
 function vToday() {
   const c = checkin(), rec = recommend(c), h = new Date().getHours();
@@ -189,7 +206,9 @@ function vToday() {
       <div class="field"><span>Focus</span>${chips('today.focus', [['auto', 'Auto'], ...Object.entries(SESSION_TYPES).map(([k, v]) => [k, v.name])], c.focus)}</div>
       <div class="field"><span>Sore</span><div class="chips">${MUSCLES.map(m => `<button class="chip sm ${c.sore.includes(m.id) ? 'on' : ''}" data-a="sore" data-m="${m.id}">${m.name}</button>`).join('')}</div></div>
       <div class="field"><span>Eaten so far today <span class="muted small">(protein, carbs, fat optional)</span></span>
-        <div class="four">${[['kcal', 'Calories', 'numeric'], ['p', 'Protein g', 'numeric'], ['c', 'Carbs g', 'numeric'], ['f', 'Fat g', 'numeric']].map(([k, l, m]) => `<label><span class="muted small">${l}</span><input inputmode="${m}" data-num="1" data-bind="today.food.${k}" value="${esc(c.food[k] ?? '')}" placeholder="—"></label>`).join('')}</div></div>
+        <div class="four">${[['kcal', 'Calories', 'numeric'], ['p', 'Protein g', 'numeric'], ['c', 'Carbs g', 'numeric'], ['f', 'Fat g', 'numeric']].map(([k, l, m]) => `<label><span class="muted small">${l}</span><input inputmode="${m}" data-num="1" data-bind="today.food.${k}" value="${esc(c.food[k] ?? '')}" placeholder="—"></label>`).join('')}</div>
+        <span class="muted small">Update it later in the day too: every day you enter is kept, so the coach sees your week of eating next to your workouts.</span></div>
+      <div class="field"><span>Last ate</span>${lastAteChips(c.food)}</div>
       <label class="field"><span>Anything the coach should know today?</span><textarea rows="2" data-bind="today.note" placeholder="Short on time, elbow is cranky, want legs, keep it to the multi-gym…">${esc(c.note || '')}</textarea></label>
     </div>` : ''}
   </section>
@@ -875,6 +894,7 @@ const A = {
   },
   callBuild() { const c = checkin(); if (SESSION_TYPES[c.call?.focus]) c.focus = c.call.focus; A.buildAI(); },
   callCardio() { const k = checkin().call.cardio; ui.cardio = { kind: k.kind, min: k.min, dist: '', incline: k.incline, speed: k.speed, hr: '', cal: '', date: dayKey(), from: `Coach's call: ${callRx(k)}${k.note ? '. ' + k.note : ''}. Change the numbers to what you actually did, then log.` }; cardioSheet(); },
+  lastAte(el) { const f = checkin().food, v = el.dataset.h; if (v === 'fasted') { f.fasted = !f.fasted; delete f.lastAteAt; } else { f.fasted = false; f.lastAteAt = Date.now() - +v * 36e5; } syncFood(); save(); render(); },
   musEdit(el) { musPop(el.dataset.id); },
   musMain(el) { const m = $('#pop')._m; m.primary = el.dataset.m; m.secondary = m.secondary.filter(k => k !== m.primary); musPop(m.id, m); },
   musAlso(el) { const m = $('#pop')._m, k = el.dataset.m; m.secondary = m.secondary.includes(k) ? m.secondary.filter(x => x !== k) : [...m.secondary, k]; musPop(m.id, m); },
@@ -1065,6 +1085,7 @@ document.addEventListener('input', e => {
   if (!el.dataset.bind) return;
   setPath(el.dataset.bind, el.dataset.num ? (el.value === '' ? '' : +el.value) : el.value);
   const lr = /^(active\.exercises\.\d+\.sets\.\d+)\.r[lr]$/.exec(el.dataset.bind); // per-side reps: the weaker side is the set's count
+  if (el.dataset.bind.startsWith('today.food.')) syncFood();
   if (lr) { const s = getPath(lr[1]), v = [+s.rl, +s.rr].filter(x => x > 0); s.r = v.length ? String(Math.min(...v)) : ''; }
   saveSoon();
   showPlates(el);

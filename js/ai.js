@@ -93,7 +93,14 @@ const avoided = () => Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid);
 // How the athlete said a session went (lifting or cardio), as typed after logging it.
 const postTxt = w => w.post && (w.post.effort || w.post.tags?.length || w.post.notes) ? ` || POST-SESSION: ${[w.post.effort && `felt ${({ easy: 'too easy', right: 'about right', hard: 'hard', crushed: 'crushed' })[w.post.effort]}`, w.post.tags?.length && `conditions: ${w.post.tags.join(', ')}`, w.post.notes && `notes: "${w.post.notes.slice(0, 600)}"`].filter(Boolean).join('; ')}` : '';
 // What the athlete typed in as eaten so far today (Today check-in), for how fed they are going in.
-export const foodTxt = f => +f?.kcal > 0 || +f?.p > 0 ? `${+f.kcal > 0 ? `${Math.round(f.kcal)} kcal` : 'calories not given'}${[['p', 'protein'], ['c', 'carbs'], ['f', 'fat']].filter(([k]) => +f[k] > 0).map(([k, n]) => `, ${n} ${Math.round(f[k])} g`).join('')}` : '';
+const clockAt = t => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const macros = f => `${+f.kcal > 0 ? `${Math.round(f.kcal)} kcal` : 'calories not given'}${[['p', 'protein'], ['c', 'carbs'], ['f', 'fat']].filter(([k]) => +f[k] > 0).map(([k, n]) => `, ${n} ${Math.round(f[k])} g`).join('')}`;
+// at: when the athlete's numbers apply (a workout's start, or now); says how long since they last ate.
+export const foodTxt = (f, at = Date.now()) => {
+  if (!f) return '';
+  const has = +f.kcal > 0 || +f.p > 0, last = f.fasted ? 'nothing eaten yet today' : +f.lastAteAt > 0 ? `last ate ${fmt(Math.max(0, Math.round((at - f.lastAteAt) / 36e5 * 2) / 2))} h before` : '';
+  return [has && macros(f), last].filter(Boolean).join('; ');
+};
 export function buildContext(checkin) {
   const p = S.profile, now = Date.now(), u = p.units;
   const vol = muscleVolume(now - 7 * DAY), prev = muscleVolume(now - 14 * DAY, now - 7 * DAY), T = targets(), nm = needMap(checkin || {});
@@ -117,7 +124,7 @@ export function buildContext(checkin) {
     for (const w of ws) {
       const st = workoutStats(w), day = new Date(w.start).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
       if (w.cardio) { const c = w.cardio; L.push(`- ${day}: ${w.title} (cardio) — ${fmt(c.min)} min${c.dist ? `, ${c.dist} mi` : ''}${c.incline ? `, incline ${c.incline}%` : ''}${c.speed ? `, ${c.speed} mph` : ''}${c.hr ? `, avg HR ${c.hr}` : ''}${c.cal ? `, ${c.cal} active kcal` : ''}${c.mantra ? `, mantra said ${c.mantra.said}x${c.mantra.skipped ? `, skipped ${c.mantra.skipped}` : ''}` : ''}${c.plan ? ` || PLANNED: ${c.plan.name || c.plan.kind} ${fmt(c.plan.min)} min${c.plan.rx ? ` (${c.plan.rx})` : ''}; GOT THROUGH ${c.done ? `${fmt(Math.round(c.done.sec / 6) / 10)} min, ${c.done.segs}/${c.plan.segs} segments${c.plan.hard ? `, ${c.done.hard}/${c.plan.hard} hard intervals` : ''}` : '?'}` : ''}${postTxt(w)}`); continue; }
-      L.push(`- ${day}: ${w.title} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}${foodTxt(w.checkin?.food) ? `, eaten before: ${foodTxt(w.checkin.food)}` : ''}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${e.name}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''} ${setsTxt(e)}${e.comment ? ` {athlete note: ${e.comment}}` : ''}${e.coached?.length ? ` {targets changed mid-session by the coach: ${e.coached.map(c => `after set ${c.si + 1}: ${c.say}`).join(' / ')}}` : ''}`).join('; ')}${(() => { const all = w.exercises.flatMap(e => e.sets).filter(x => x.mantra), k = all.filter(x => x.mantra === 'skipped').length; return k ? ` {mantra skipped on ${k} of ${all.length} sets}` : ''; })()}${postTxt(w)}`);
+      L.push(`- ${day}: ${w.title} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}${foodTxt(w.checkin?.food, w.start) ? `, eaten before: ${foodTxt(w.checkin.food, w.start)}` : ''}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${e.name}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''} ${setsTxt(e)}${e.comment ? ` {athlete note: ${e.comment}}` : ''}${e.coached?.length ? ` {targets changed mid-session by the coach: ${e.coached.map(c => `after set ${c.si + 1}: ${c.say}`).join(' / ')}}` : ''}`).join('; ')}${(() => { const all = w.exercises.flatMap(e => e.sets).filter(x => x.mantra), k = all.filter(x => x.mantra === 'skipped').length; return k ? ` {mantra skipped on ${k} of ${all.length} sets}` : ''; })()}${postTxt(w)}`);
     }
   } else L.push('RECENT SESSIONS: none logged yet.');
   const top = trainedExercises().slice(0, 8).map(({ ex }) => {
@@ -149,6 +156,9 @@ export function buildContext(checkin) {
     L.push(`- Today so far: ${nv.today && nv.today.n ? `${nv.today.kcal} kcal, ${nv.today.p} g protein, ${nv.today.c} g carbs, ${nv.today.f} g fat from ${nv.today.n} entries${nv.today.unmeasured ? ` (${nv.today.unmeasured} logged without numbers)` : ''}` : 'nothing logged'}.`);
     L.push(`- Last 7 days: tracked ${nv.logged}/7${nv.avgKcal ? `; on tracked days average ${nv.avgKcal} kcal and ${nv.avgP} g protein${bw && u === 'lb' ? ` (${(nv.avgP / bw).toFixed(2)} g per lb bodyweight)` : ''}` : ''}. ${nv.last7.map(d => `${d.date.slice(5)}: ${d.kcal} kcal/${d.p}P/${d.c}C/${d.f}F${d.unmeasured ? ` +${d.unmeasured} unmeasured` : ''}`).join('; ')}`);
   }
+  // Food the athlete typed in on Today (the iPhone app can't read the food-tracking app): last 14 days, next to the training log.
+  const fl = (S.foodLog || []).filter(x => x.date >= dayKey(now - 13 * DAY)).sort((a, b) => a.date < b.date ? -1 : 1);
+  if (fl.length) L.push(`FOOD TYPED IN BY THE ATHLETE (last 14 days; one line per day they entered it; "as of" is when they last updated it, so an early time can be a partial day; days missing were not entered, which is missing data, not fasting): ${fl.map(x => `${x.date.slice(5)}: ${macros(x)}${x.fasted ? ', nothing eaten yet' : ''} as of ${clockAt(x.at)}`).join('; ')}. Read this against the sessions on the same days: low intake, little protein or a long gap since eating before a session that went badly is a likely cause; say so plainly and give one concrete fix.`);
   const lifts28 = lifts().filter(w => w.start > now - 28 * DAY).length;
   L.push(`ADHERENCE: ${lifts28} lifting sessions in the last 28 days; ${lifts().length} logged all-time.`);
   if (S.templates.length) L.push(`SAVED TEMPLATES: ${S.templates.map(t => `${t.name} [${t.exercises.map(e => `${e.sets}x ${exById(e.exId).name}`).join(', ')}]`).join(' | ')}`);
@@ -304,7 +314,7 @@ export async function liveCoach(w, ei, si) {
     standing() && `STANDING INSTRUCTIONS FROM THE ATHLETE: ${standing()}`,
     playbook() && `COACHING PLAYBOOK FOR THIS ATHLETE'S BODY (follow it):\n${playbook()}`,
     `EQUIPMENT (bracketed limits are hard constraints): ${equipmentTxt()}`,
-    w.checkin && `CHECK-IN: energy ${w.checkin.energy}/5, sleep ${w.checkin.sleep ?? '?'} h${foodTxt(w.checkin.food) ? `, eaten before: ${foodTxt(w.checkin.food)}` : ''}${(w.checkin.note || '').trim() ? `, note: "${w.checkin.note.trim().slice(0, 300)}"` : ''}. ${Math.round((Date.now() - w.start) / 6e4)} min into a session planned for ~${w.planned?.est || w.checkin.time || '?'} min.`,
+    w.checkin && `CHECK-IN: energy ${w.checkin.energy}/5, sleep ${w.checkin.sleep ?? '?'} h${foodTxt(w.checkin.food, w.start) ? `, eaten before: ${foodTxt(w.checkin.food, w.start)}` : ''}${(w.checkin.note || '').trim() ? `, note: "${w.checkin.note.trim().slice(0, 300)}"` : ''}. ${Math.round((Date.now() - w.start) / 6e4)} min into a session planned for ~${w.planned?.est || w.checkin.time || '?'} min.`,
     `SESSION "${w.title}" (weight x reps @RIR as logged; RIR = reps left in the tank, absent = not reported; (Lx/Ry) = reps per side, the lower side is the counted number):`,
     ...w.exercises.map(row),
     lp && `LAST TIME on ${e.name} (${new Date(lp.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}): ${lp.sets.map(st).join(', ')}`,

@@ -35,6 +35,7 @@ function defaults() {
     customExercises: [],
     body: [],             // {date, weight}
     sleepLog: [],         // {date, hours}
+    foodLog: [],          // {date, kcal, p, c, f, at, lastAteAt}: food typed in on Today, latest per day
     chat: [],
     nutrition: null,      // summary pulled from the Nutrition app
     lastBackup: 0, backupSnooze: 0,
