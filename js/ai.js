@@ -92,6 +92,8 @@ const avoided = () => Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid);
 
 // How the athlete said a session went (lifting or cardio), as typed after logging it.
 const postTxt = w => w.post && (w.post.effort || w.post.tags?.length || w.post.notes) ? ` || POST-SESSION: ${[w.post.effort && `felt ${({ easy: 'too easy', right: 'about right', hard: 'hard', crushed: 'crushed' })[w.post.effort]}`, w.post.tags?.length && `conditions: ${w.post.tags.join(', ')}`, w.post.notes && `notes: "${w.post.notes.slice(0, 600)}"`].filter(Boolean).join('; ')}` : '';
+// What the athlete typed in as eaten so far today (Today check-in), for how fed they are going in.
+export const foodTxt = f => +f?.kcal > 0 || +f?.p > 0 ? `${+f.kcal > 0 ? `${Math.round(f.kcal)} kcal` : 'calories not given'}${[['p', 'protein'], ['c', 'carbs'], ['f', 'fat']].filter(([k]) => +f[k] > 0).map(([k, n]) => `, ${n} ${Math.round(f[k])} g`).join('')}` : '';
 export function buildContext(checkin) {
   const p = S.profile, now = Date.now(), u = p.units;
   const vol = muscleVolume(now - 7 * DAY), prev = muscleVolume(now - 14 * DAY, now - 7 * DAY), T = targets(), nm = needMap(checkin || {});
@@ -107,7 +109,7 @@ export function buildContext(checkin) {
   if (ln.length) L.push(`ATHLETE'S STANDING NOTES PER LIFT (setup and cautions; respect them): ${ln.map(id => `${exById(id).name}: ${exNote(id)}`).join(' | ')}`);
   if (avoided().length) L.push(`RULED OUT BY THE ATHLETE (never prescribe these): ${avoided().map(id => exById(id).name + (exNote(id) ? ` (${exNote(id)})` : '')).join('; ')}`);
   L.push(`EQUIPMENT (home garage gym, nothing else exists; bracketed limits and notes are hard constraints): ${equipmentTxt()}`);
-  if (checkin) L.push(`TODAY'S CHECK-IN: energy ${checkin.energy}/5; sleep ${checkin.sleep ?? '?'} h; time available ${checkin.time} min; requested focus ${checkin.focus || 'auto'}${checkin.sore?.length ? `; sore: ${checkin.sore.map(m => MUSCLE_NAME[m]).join(', ')}` : ''}.${(checkin.note || '').trim() ? ` ATHLETE'S NOTE FOR TODAY (act on it): "${checkin.note.trim().slice(0, 500)}"` : ''}`);
+  if (checkin) L.push(`TODAY'S CHECK-IN: energy ${checkin.energy}/5; sleep ${checkin.sleep ?? '?'} h; time available ${checkin.time} min; requested focus ${checkin.focus || 'auto'}; eaten so far today (typed in by the athlete): ${foodTxt(checkin.food) || 'not entered'}${checkin.sore?.length ? `; sore: ${checkin.sore.map(m => MUSCLE_NAME[m]).join(', ')}` : ''}.${(checkin.note || '').trim() ? ` ATHLETE'S NOTE FOR TODAY (act on it): "${checkin.note.trim().slice(0, 500)}"` : ''}`);
   L.push('WEEKLY SETS PER MUSCLE (last 7d / prior 7d / target; hours since last trained):');
   L.push(MUSCLES.map(m => `${m.name} ${fmt(vol[m.id] || 0)}/${fmt(prev[m.id] || 0)}/${T[m.id]} (${nm[m.id].hrs > 900 ? 'never' : Math.round(nm[m.id].hrs) + 'h'})`).join('; '));
   if (ws.length) {
@@ -115,7 +117,7 @@ export function buildContext(checkin) {
     for (const w of ws) {
       const st = workoutStats(w), day = new Date(w.start).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
       if (w.cardio) { const c = w.cardio; L.push(`- ${day}: ${w.title} (cardio) — ${fmt(c.min)} min${c.dist ? `, ${c.dist} mi` : ''}${c.incline ? `, incline ${c.incline}%` : ''}${c.speed ? `, ${c.speed} mph` : ''}${c.hr ? `, avg HR ${c.hr}` : ''}${c.cal ? `, ${c.cal} active kcal` : ''}${c.mantra ? `, mantra said ${c.mantra.said}x${c.mantra.skipped ? `, skipped ${c.mantra.skipped}` : ''}` : ''}${c.plan ? ` || PLANNED: ${c.plan.name || c.plan.kind} ${fmt(c.plan.min)} min${c.plan.rx ? ` (${c.plan.rx})` : ''}; GOT THROUGH ${c.done ? `${fmt(Math.round(c.done.sec / 6) / 10)} min, ${c.done.segs}/${c.plan.segs} segments${c.plan.hard ? `, ${c.done.hard}/${c.plan.hard} hard intervals` : ''}` : '?'}` : ''}${postTxt(w)}`); continue; }
-      L.push(`- ${day}: ${w.title} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${e.name}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''} ${setsTxt(e)}${e.comment ? ` {athlete note: ${e.comment}}` : ''}${e.coached?.length ? ` {targets changed mid-session by the coach: ${e.coached.map(c => `after set ${c.si + 1}: ${c.say}`).join(' / ')}}` : ''}`).join('; ')}${(() => { const all = w.exercises.flatMap(e => e.sets).filter(x => x.mantra), k = all.filter(x => x.mantra === 'skipped').length; return k ? ` {mantra skipped on ${k} of ${all.length} sets}` : ''; })()}${postTxt(w)}`);
+      L.push(`- ${day}: ${w.title} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}${foodTxt(w.checkin?.food) ? `, eaten before: ${foodTxt(w.checkin.food)}` : ''}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${e.name}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''} ${setsTxt(e)}${e.comment ? ` {athlete note: ${e.comment}}` : ''}${e.coached?.length ? ` {targets changed mid-session by the coach: ${e.coached.map(c => `after set ${c.si + 1}: ${c.say}`).join(' / ')}}` : ''}`).join('; ')}${(() => { const all = w.exercises.flatMap(e => e.sets).filter(x => x.mantra), k = all.filter(x => x.mantra === 'skipped').length; return k ? ` {mantra skipped on ${k} of ${all.length} sets}` : ''; })()}${postTxt(w)}`);
     }
   } else L.push('RECENT SESSIONS: none logged yet.');
   const top = trainedExercises().slice(0, 8).map(({ ex }) => {
@@ -302,7 +304,7 @@ export async function liveCoach(w, ei, si) {
     standing() && `STANDING INSTRUCTIONS FROM THE ATHLETE: ${standing()}`,
     playbook() && `COACHING PLAYBOOK FOR THIS ATHLETE'S BODY (follow it):\n${playbook()}`,
     `EQUIPMENT (bracketed limits are hard constraints): ${equipmentTxt()}`,
-    w.checkin && `CHECK-IN: energy ${w.checkin.energy}/5, sleep ${w.checkin.sleep ?? '?'} h${(w.checkin.note || '').trim() ? `, note: "${w.checkin.note.trim().slice(0, 300)}"` : ''}. ${Math.round((Date.now() - w.start) / 6e4)} min into a session planned for ~${w.planned?.est || w.checkin.time || '?'} min.`,
+    w.checkin && `CHECK-IN: energy ${w.checkin.energy}/5, sleep ${w.checkin.sleep ?? '?'} h${foodTxt(w.checkin.food) ? `, eaten before: ${foodTxt(w.checkin.food)}` : ''}${(w.checkin.note || '').trim() ? `, note: "${w.checkin.note.trim().slice(0, 300)}"` : ''}. ${Math.round((Date.now() - w.start) / 6e4)} min into a session planned for ~${w.planned?.est || w.checkin.time || '?'} min.`,
     `SESSION "${w.title}" (weight x reps @RIR as logged; RIR = reps left in the tank, absent = not reported; (Lx/Ry) = reps per side, the lower side is the counted number):`,
     ...w.exercises.map(row),
     lp && `LAST TIME on ${e.name} (${new Date(lp.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}): ${lp.sets.map(st).join(', ')}`,

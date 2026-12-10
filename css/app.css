@@ -41,6 +41,7 @@ textarea { resize: none; }
 .inline { display: flex; gap: 10px; align-items: center; } .inline > .chips { flex: none; }
 .field { display: flex; flex-direction: column; gap: 7px; } .field > span, .field label > span, .three span, .two > div > span { font-size: 13px; color: var(--muted); font-weight: 550; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; flex-direction: unset; } .two > * { display: flex; flex-direction: column; gap: 7px; }
+.four { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; } .four label { display: flex; flex-direction: column; gap: 4px; } .four input { min-width: 0; }
 .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; } .three label { display: flex; flex-direction: column; gap: 6px; }
 
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 50px; padding: 0 18px; border-radius: 15px; background: var(--card2); font-weight: 650; text-align: center; transition: transform .08s, opacity .15s; }

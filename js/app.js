@@ -35,8 +35,9 @@ function checkin() {
   const k = dayKey();
   if (!S.today || S.today.date !== k) {
     const sl = S.sleepLog.find(x => x.date === k);
-    S.today = { date: k, energy: 3, sleep: sl ? sl.hours : 7, time: +S.profile.sessionMin || 60, focus: 'auto', sore: [], note: '' };
+    S.today = { date: k, energy: 3, sleep: sl ? sl.hours : 7, time: +S.profile.sessionMin || 60, focus: 'auto', sore: [], note: '', food: {} };
   }
+  S.today.food = S.today.food || {};
   return S.today;
 }
 
@@ -69,9 +70,10 @@ async function readCardio(file) {
 
 function nutritionCard() {
   const nv = nutritionView(), bw = +latestWeight() || 0;
+  if (!nv && isNative) return `<section class="card"><h2>Fuel</h2><p class="muted small">Before a workout, type what you've eaten so far under <b>How you're showing up</b> above. The coach reads it with the rest of your check-in.</p></section>`;
   if (!nv) return `<section class="card"><div class="head"><h2>Fuel</h2><a class="link" href="${NUTRITION_URL}">Open Nutrition ›</a></div><p class="muted small">Log food in your Nutrition app and it shows up here and in what the coach reads. If the two apps are separate home-screen icons they can't see each other's data: export a backup from Nutrition and import it under You → Data.</p></section>`;
   const t = nv.target, d = nv.today, meter = (label, v, goal, unit) => `<div class="fuel"><span>${label}</span><b>${v ?? '—'}<small>${goal ? ` / ${goal}` : ''} ${unit}</small></b><div class="bt"><i style="width:${goal && v ? Math.min(100, v / goal * 100) : 0}%"></i></div></div>`;
-  return `<section class="card"><div class="head"><h2>Fuel</h2><a class="link" href="${NUTRITION_URL}">Open Nutrition ›</a></div>
+  return `<section class="card"><div class="head"><h2>Fuel</h2>${isNative ? '' : `<a class="link" href="${NUTRITION_URL}">Open Nutrition ›</a>`}</div>
   ${d && d.n ? `<div class="two">${meter('Protein today', d.p, t?.p, 'g')}${meter('Energy today', d.kcal, t?.kcal, 'kcal')}</div>${d.unmeasured ? `<p class="muted small">Plus ${d.unmeasured} thing${d.unmeasured > 1 ? 's' : ''} eaten without numbers.</p>` : ''}` : `<p class="muted">Nothing logged today${t ? ` · reference ${t.p} g protein, ${t.kcal} kcal` : ''}.</p>`}
   <p class="muted small">Last 7 days: ${nv.logged}/7 tracked${nv.avgP ? ` · ${nv.avgP} g protein${bw && U() === 'lb' ? ` (${(nv.avgP / bw).toFixed(2)} g/lb)` : ''} and ${nv.avgKcal} kcal on tracked days` : ''}${nv.source === 'file' ? ` · from a backup imported ${new Date(nv.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}</p></section>`;
 }
@@ -168,7 +170,7 @@ function vToday() {
   const hello = h < 5 ? 'Night shift' : h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : h < 22 ? 'Evening' : 'Late one';
   const d = S.draft;
   const backupDue = S.workouts.length >= 5 && Date.now() - Math.max(S.lastBackup || 0, S.backupSnooze || 0) > 21 * DAY;
-  const sum = [`Energy ${ENERGY.find(e => e[0] === +c.energy)?.[1] || 'OK'}`, `${fmt(c.sleep)} h sleep`, `${c.time} min`, c.focus !== 'auto' && SESSION_TYPES[c.focus]?.name, c.sore.length && `${c.sore.length} sore`].filter(Boolean).join(' · ');
+  const sum = [`Energy ${ENERGY.find(e => e[0] === +c.energy)?.[1] || 'OK'}`, `${fmt(c.sleep)} h sleep`, `${c.time} min`, c.focus !== 'auto' && SESSION_TYPES[c.focus]?.name, c.sore.length && `${c.sore.length} sore`, +c.food?.kcal > 0 && `${Math.round(c.food.kcal)} kcal eaten`].filter(Boolean).join(' · ');
   return `<header class="top"><div><div class="eyebrow">${new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</div><h1>${hello}${S.profile.name ? ', ' + esc(S.profile.name) : ''}</h1></div></header>
   ${hero()}
   ${S.activeCardio ? `<button class="card resume" data-a="cardioResume"><div><b>${CKIND[S.activeCardio.kind]}</b><span class="muted small">${S.activeCardio.end ? 'Finished, not logged yet' : 'In progress'} · <span id="cel">${clock(cElapsed(S.activeCardio))}</span></span></div><span class="btn primary sm">${S.activeCardio.end ? 'Log it' : 'Resume'}</span></button>` : ''}
@@ -186,6 +188,8 @@ function vToday() {
         <div><span>Time</span><div class="stepper"><button data-a="step" data-path="today.time" data-d="-5" aria-label="Less time">−</button><b class="num">${c.time} min</b><button data-a="step" data-path="today.time" data-d="5" aria-label="More time">+</button></div></div></div>
       <div class="field"><span>Focus</span>${chips('today.focus', [['auto', 'Auto'], ...Object.entries(SESSION_TYPES).map(([k, v]) => [k, v.name])], c.focus)}</div>
       <div class="field"><span>Sore</span><div class="chips">${MUSCLES.map(m => `<button class="chip sm ${c.sore.includes(m.id) ? 'on' : ''}" data-a="sore" data-m="${m.id}">${m.name}</button>`).join('')}</div></div>
+      <div class="field"><span>Eaten so far today <span class="muted small">(protein, carbs, fat optional)</span></span>
+        <div class="four">${[['kcal', 'Calories', 'numeric'], ['p', 'Protein g', 'numeric'], ['c', 'Carbs g', 'numeric'], ['f', 'Fat g', 'numeric']].map(([k, l, m]) => `<label><span class="muted small">${l}</span><input inputmode="${m}" data-num="1" data-bind="today.food.${k}" value="${esc(c.food[k] ?? '')}" placeholder="—"></label>`).join('')}</div></div>
       <label class="field"><span>Anything the coach should know today?</span><textarea rows="2" data-bind="today.note" placeholder="Short on time, elbow is cranky, want legs, keep it to the multi-gym…">${esc(c.note || '')}</textarea></label>
     </div>` : ''}
   </section>
@@ -700,7 +704,7 @@ async function keepAwake() { try { if (((S.active && ui.view === 'workout') || (
 // ================= workout helpers =================
 function startWorkout(plan) {
   if (S.active && !confirm('A workout is already in progress. Replace it?')) return;
-  S.active = { id: uid(), title: plan.title, source: plan.source || 'custom', rationale: plan.rationale || '', start: Date.now(), checkin: { ...checkin() }, exercises: JSON.parse(JSON.stringify(plan.exercises)), timer: null, planned: plan.exercises.length ? { sets: plan.exercises.reduce((a, e) => a + e.sets.length, 0), est: estMinutes(plan.exercises) } : null };
+  S.active = { id: uid(), title: plan.title, source: plan.source || 'custom', rationale: plan.rationale || '', start: Date.now(), checkin: JSON.parse(JSON.stringify(checkin())), exercises: JSON.parse(JSON.stringify(plan.exercises)), timer: null, planned: plan.exercises.length ? { sets: plan.exercises.reduce((a, e) => a + e.sets.length, 0), est: estMinutes(plan.exercises) } : null };
   ui.view = 'workout'; closeSheet(); save(); render(); keepAwake(); window.scrollTo(0, 0); allowAlerts();
 }
 const tplToPlan = t => ({ title: t.name, source: 'template', rationale: '', exercises: t.exercises.map(e => Object.assign(makeExercise(e.exId, +e.sets || 3, e.repRange || [8, 12], 2, e.restSec || 120), e.mantra ? { mantra: e.mantra } : {})) });
