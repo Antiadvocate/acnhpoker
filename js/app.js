@@ -1,5 +1,5 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
-import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps } from './store.js';
+import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps, setMuscles } from './store.js';
 import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups, progression, liveAdjust, offTarget } from './engine.js';
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
@@ -143,8 +143,23 @@ function hero() {
     <div class="days">${days.join('')}</div></section>`;
 }
 
+// "Quads · glutes, hamstrings" under an exercise: tap to correct it, and the correction is used everywhere.
+const musText = id => { const x = exById(id); return `<b>${MUSCLE_NAME[x.primary] || x.primary}</b>${x.secondary.length ? ' · ' + x.secondary.map(m => MUSCLE_NAME[m] || m).join(', ') : ''}`; };
+const musLine = id => `<button class="mus" data-a="musEdit" data-id="${esc(id)}" aria-label="Muscles worked, tap to correct">${musText(id)}</button>`;
+function musPop(id, m) {
+  const x = exById(id), cur = m || { primary: x.primary, secondary: [...x.secondary] }, fixed = !!S.exInfo[id]?.muscles;
+  const chip = (k, on, a) => `<button class="chip sm ${on ? 'on' : ''}" data-a="${a}" data-m="${k}">${MUSCLE_NAME[k]}</button>`;
+  let el = $('#pop'); if (!el) { el = document.createElement('div'); el.id = 'pop'; document.body.append(el); }
+  el._m = { id, ...cur };
+  el.innerHTML = `<div class="backdrop" data-a="musClose"></div><div class="panel"><h2>${esc(x.name)}</h2><p class="muted small">What it works. Your answer is used for weekly sets, recovery and what the coach sees, past sessions included.</p>
+    <div class="field"><span>Mainly</span><div class="chips">${MUSCLES.map(q => chip(q.id, q.id === cur.primary, 'musMain')).join('')}</div></div>
+    <div class="field"><span>Also</span><div class="chips">${MUSCLES.filter(q => q.id !== cur.primary).map(q => chip(q.id, cur.secondary.includes(q.id), 'musAlso')).join('')}</div></div>
+    <div class="row"><button class="btn primary" data-a="musSave">Save</button>${fixed ? '<button class="btn" data-a="musReset">Undo my correction</button>' : ''}<button class="btn ghost" data-a="musClose">Cancel</button></div></div>`;
+  el.classList.add('on');
+}
+const musRefresh = id => document.querySelectorAll(`.mus[data-id="${CSS.escape(id)}"]`).forEach(b => { b.innerHTML = musText(id); });
 function planRows(exs) {
-  return `<ol class="plan">${exs.map(e => `<li><div><b>${esc(e.name)}</b><span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}${e.sets[0]?.w ? ` · ${e.sets[0].w} ${U()}` : ''}</span>${e.note ? `<span class="note">${esc(e.note)}</span>` : ''}</div><span class="tag">${MUSCLE_NAME[exById(e.exId).primary]}</span></li>`).join('')}</ol>`;
+  return `<ol class="plan">${exs.map(e => `<li><div><b>${esc(e.name)}</b>${musLine(e.exId)}<span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}${e.sets[0]?.w ? ` · ${e.sets[0].w} ${U()}` : ''}</span>${e.note ? `<span class="note">${esc(e.note)}</span>` : ''}</div></li>`).join('')}</ol>`;
 }
 
 const ENERGY = [[1, 'Wrecked'], [2, 'Low'], [3, 'OK'], [4, 'Good'], [5, 'Charged']];
@@ -488,7 +503,7 @@ function vWorkout() {
   <div class="seg-row"><span class="muted small">Set-by-set coach${S.ai.key ? '' : ' (app math)'}</span><div class="seg">${[['off', 'Off'], ['button', 'On tap'], ['auto', 'Auto']].map(([v, l]) => `<button class="${S.ai.live === v ? 'on' : ''}" data-a="set" data-path="ai.live" data-val="${v}">${l}</button>`).join('')}</div></div>
   ${w.exercises.map((e, ei) => {
     const ex = exById(e.exId), lp = lastPerf(e.exId), allDone = e.sets.every(x => x.done), cur = ei === curEi ? e.sets.findIndex(x => !x.done) : -1;
-    return `<section class="card ex ${allDone ? 'fin' : ''}"><div class="head"><div><h3>${esc(e.name)}</h3><span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}</span></div><button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Exercise options">⋯</button></div>
+    return `<section class="card ex ${allDone ? 'fin' : ''}"><div class="head"><div><h3>${esc(e.name)}</h3>${musLine(e.exId)}<span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}</span></div><button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Exercise options">⋯</button></div>
     ${e.note ? `<p class="note">${esc(e.note)}</p>` : ''}${(S.exInfo[e.exId]?.note || '').trim() ? `<p class="note">Your note: ${esc(S.exInfo[e.exId].note)}</p>` : ''}${e.hint ? `<p class="hint">${esc(e.hint)}</p>` : ''}${ex.load === 'bb' ? plateBox(e, ei) : ''}
     ${S.mantra.on && cur >= 0 ? `<div id="mantra${ei}">${needsMantra(e, e.sets[cur]) ? mantraBox(e, ei, cur) : ''}</div>` : ''}
     <div class="sets"><div class="set hd"><span>Set</span><span>Last</span><span>${ex.load === 'bw' ? '+' + U() : U()}</span><span>Reps</span><span>RIR</span><span></span></div>
@@ -838,6 +853,12 @@ const A = {
   },
   callBuild() { const c = checkin(); if (SESSION_TYPES[c.call?.focus]) c.focus = c.call.focus; A.buildAI(); },
   callCardio() { const k = checkin().call.cardio; ui.cardio = { kind: k.kind, min: k.min, dist: '', incline: k.incline, speed: k.speed, hr: '', cal: '', date: dayKey(), from: `Coach's call: ${callRx(k)}${k.note ? '. ' + k.note : ''}. Change the numbers to what you actually did, then log.` }; cardioSheet(); },
+  musEdit(el) { musPop(el.dataset.id); },
+  musMain(el) { const m = $('#pop')._m; m.primary = el.dataset.m; m.secondary = m.secondary.filter(k => k !== m.primary); musPop(m.id, m); },
+  musAlso(el) { const m = $('#pop')._m, k = el.dataset.m; m.secondary = m.secondary.includes(k) ? m.secondary.filter(x => x !== k) : [...m.secondary, k]; musPop(m.id, m); },
+  musSave() { const m = $('#pop')._m; setMuscles(m.id, m); save(); A.musClose(); musRefresh(m.id); if (!$('#sheet').classList.contains('on')) render(); toast('Saved. Used everywhere from now on.', 2000); },
+  musReset() { const m = $('#pop')._m; setMuscles(m.id, null); save(); A.musClose(); musRefresh(m.id); if (!$('#sheet').classList.contains('on')) render(); },
+  musClose() { const el = $('#pop'); if (el) { el.classList.remove('on'); el.innerHTML = ''; } },
   callDrop() { delete checkin().call; save(); render(); },
   equipSheet,
   async healthSync() { await healthSync(true); },

@@ -157,7 +157,7 @@ const TONE = {
   balanced: 'Tone: direct and warm. Say what is wrong plainly, then what to do.',
   gentle: 'Tone: calm and encouraging, still specific and honest.',
 };
-const SCHEMA_EX = '{"title": string, "rationale": string (2 sentences max, why this session today), "exercises": [{"name": string, "sets": int, "reps": [low, high], "rir": int 0-4, "rest_sec": int, "weight": number|null (working load from their history, null if unknown), "note": string (one short cue or empty), "mantra": string|null (line said out loud before every set of this lift; null uses their default), "set_mantras": [string|null]|null (one per set, overrides the lift mantra for that set), "muscle": one of chest|back|shoulders|biceps|triceps|quads|hamstrings|glutes|calves|abs}]';
+const SCHEMA_EX = '{"title": string, "rationale": string (2 sentences max, why this session today), "exercises": [{"name": string, "sets": int, "reps": [low, high], "rir": int 0-4, "rest_sec": int, "weight": number|null (working load from their history, null if unknown), "note": string (one short cue or empty), "mantra": string|null (line said out loud before every set of this lift; null uses their default), "set_mantras": [string|null]|null (one per set, overrides the lift mantra for that set), "muscle": one of chest|back|shoulders|biceps|triceps|quads|hamstrings|glutes|calves|abs (the main muscle it trains), "also": [muscle] (other muscles it works substantially, from the same list; [] if none)}]';
 const schema = () => `${SCHEMA_EX}, "cardio": null | ${cardioSchema()} (cardio to do after the lifting, or the whole session when exercises is empty)}`;
 
 const KINDS = ['walk', 'run', 'row', 'other'];
@@ -229,7 +229,8 @@ export function planToWorkout(j, source = 'coach') {
     let ex = findExercise(e.name);
     if (!ex) {
       const primary = MUSCLES.some(m => m.id === e.muscle) ? e.muscle : guessMuscle(e.name);
-      ex = addCustomExercise({ name: String(e.name).slice(0, 60), primary, load: guessLoad(e.name), kind: 'i' });
+      const ok = m => MUSCLES.some(x => x.id === m), secondary = (Array.isArray(e.also) ? e.also : []).filter(m => ok(m) && m !== primary).slice(0, 4);
+      ex = addCustomExercise({ name: String(e.name).slice(0, 60), primary, secondary, load: guessLoad(e.name), kind: secondary.length ? 'c' : 'i' });
     }
     const reps = Array.isArray(e.reps) ? e.reps : [e.reps || 8, e.reps || 12];
     const lo = clamp(reps[0], 1, 50, 8), hi = Math.max(lo, clamp(reps[1] ?? reps[0], 1, 60, 12));

@@ -21,7 +21,7 @@ function defaults() {
     equipInfo: {},        // equipment id → { max, note }: load ceilings and quirks the coach must respect
     ai: { key: '', model: 'anthropic/claude-sonnet-5.5', tone: 'blunt', instructions: '', live: 'button', liveModel: '', playbook: '', playbookAt: 0, bookModel: '', spend: {} },
     mantra: { on: true, text: 'I will do this', auto: true, model: '', imgs: [], echo: true, gap: 5, cardioGap: 45 }, // line said out loud before each set; set/lift mantras from the coach override it
-    exInfo: {},           // exercise id → { note, avoid }: standing setup notes, and lifts ruled out
+    exInfo: {},           // exercise id → { note, avoid, muscles: {primary, secondary} }: setup notes, lifts ruled out, your muscle corrections
     today: null,          // today's check-in
     draft: null,          // generated-but-not-started workout
     active: null,         // workout in progress
@@ -68,10 +68,14 @@ export function replaceState(obj) {
 export function exportState() { const c = JSON.parse(JSON.stringify(S)); c.ai.key = ''; return c; }
 
 // ---------- exercises ----------
-export const allExercises = () => [...EXERCISES, ...S.customExercises];
-let idx = null, idxN = -1;
+// Your muscle corrections (exInfo[id].muscles) replace the built-in or coach-given ones everywhere:
+// weekly volume, recovery, the coach's view of your week.
+const fixMuscles = e => { const m = S.exInfo?.[e.id]?.muscles; return m ? { ...e, primary: m.primary, secondary: m.secondary || [] } : e; };
+export const allExercises = () => [...EXERCISES, ...S.customExercises].map(fixMuscles);
+let idx = null, idxN = -1, idxV = -1, musVer = 0;
+export function setMuscles(id, m) { const x = S.exInfo[id] || (S.exInfo[id] = {}); if (m) x.muscles = { primary: m.primary, secondary: [...new Set(m.secondary)].filter(k => k !== m.primary) }; else delete x.muscles; musVer++; }
 export function exById(id) {
-  if (!idx || idxN !== S.customExercises.length) { idx = new Map(allExercises().map(e => [e.id, e])); idxN = S.customExercises.length; }
+  if (!idx || idxN !== S.customExercises.length || idxV !== musVer) { idx = new Map(allExercises().map(e => [e.id, e])); idxN = S.customExercises.length; idxV = musVer; }
   return idx.get(id) || { id, name: id, primary: 'back', secondary: [], equip: [], kind: 'i', pattern: id, load: 'machine' };
 }
 export const isAvailable = ex => ex.equip.every(t => S.equipment[t]);
