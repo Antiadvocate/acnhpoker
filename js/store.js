@@ -25,6 +25,7 @@ function defaults() {
     today: null,          // today's check-in
     draft: null,          // generated-but-not-started workout
     active: null,         // workout in progress
+    nextCardio: null,     // cardio the coach planned after today's lifting, waiting on Today
     activeCardio: null,   // timed cardio in progress: { id, kind, start, end?, next, said, skipped, img }
     workouts: [],         // finished, ascending by start
     templates: SEED_TEMPLATES.map(t => ({

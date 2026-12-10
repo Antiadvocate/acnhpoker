@@ -157,6 +157,7 @@ function vToday() {
   return `<header class="top"><div><div class="eyebrow">${new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</div><h1>${hello}${S.profile.name ? ', ' + esc(S.profile.name) : ''}</h1></div></header>
   ${hero()}
   ${S.activeCardio ? `<button class="card resume" data-a="cardioResume"><div><b>${CKIND[S.activeCardio.kind]}</b><span class="muted small">${S.activeCardio.end ? 'Finished, not logged yet' : 'In progress'} · <span id="cel">${clock(cElapsed(S.activeCardio))}</span></span></div><span class="btn primary sm">${S.activeCardio.end ? 'Log it' : 'Resume'}</span></button>` : ''}
+  ${S.nextCardio && !S.active && !S.activeCardio ? `<section class="card resume"><div><b>Next: ${CKIND[S.nextCardio.kind]}</b><span class="muted small">${esc(cRx(S.nextCardio))}${S.nextCardio.mantras?.length ? ` · ${S.nextCardio.mantras.length} mantra lines` : ''}</span></div><div class="row"><button class="btn ghost sm" data-a="cardioNextDrop">Skip</button><button class="btn primary sm" data-a="cardioNext">Start</button></div></section>` : ''}
   ${S.active ? `<button class="card resume" data-a="resume"><div><b>${esc(S.active.title)}</b><span class="muted small">In progress · <span id="elapsed2">${clock((Date.now() - S.active.start) / 1000)}</span></span></div><span class="btn primary sm">Resume</span></button>` : ''}
   <section class="card call"><h2>${esc(rec.head)}</h2><p class="muted">${esc(rec.detail)}</p>
     ${callBox(c.call)}
@@ -172,8 +173,8 @@ function vToday() {
       <label class="field"><span>Anything the coach should know today?</span><textarea rows="2" data-bind="today.note" placeholder="Short on time, elbow is cranky, want legs, keep it to the multi-gym…">${esc(c.note || '')}</textarea></label>
     </div>` : ''}
   </section>
-  ${d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${estMinutes(d.exercises)} min · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${planRows(d.exercises)}
-    <button class="btn primary big" data-a="startDraft">Start workout</button><div class="row"><button class="btn" data-a="draftTpl">Save as template</button><button class="btn" data-a="draftDrop">Discard</button></div></section>` : ''}
+  ${d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${(d.exercises.length ? estMinutes(d.exercises) : 0) + (d.cardio?.min || 0)} min${d.exercises.length ? ` · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${d.exercises.length ? planRows(d.exercises) : ''}${d.cardio ? cardioRow(d.cardio).replace('Then: ', d.exercises.length ? 'Then: ' : '') : ''}
+    <button class="btn primary big" data-a="startDraft">${d.exercises.length ? 'Start workout' : 'Start cardio'}</button><div class="row">${d.exercises.length ? '<button class="btn" data-a="draftTpl">Save as template</button>' : ''}<button class="btn" data-a="draftDrop">Discard</button></div></section>` : ''}
   ${backupDue ? `<section class="card"><h2>Back up your log</h2><p class="muted small">${S.workouts.length} sessions live only in this browser${S.lastBackup ? `, last saved ${dateLabel(S.lastBackup)}` : ' and have never been saved out'}. Clearing site data or a phone restore would take them.</p><div class="row"><button class="btn primary" data-a="exportData">Save a backup file</button><button class="btn" data-a="backupLater">Later</button></div></section>` : ''}
   ${nutritionCard()}
   <section class="card"><div class="head"><h2>Templates</h2><button class="link" data-a="tplNew">New</button></div>
@@ -192,7 +193,7 @@ function callBox(k) {
   if (!k) return '';
   return `<div class="live"><div class="eyebrow acc">Coach's call</div><b>${esc(k.headline || ({ lift: 'Lift', cardio: 'Cardio', rest: 'Rest' })[k.call])}</b><p>${esc(k.why)}</p>
   ${k.cardio ? `<span class="muted small">${esc(callRx(k.cardio))}${k.cardio.note ? ' · ' + esc(k.cardio.note) : ''}</span>` : ''}
-  <div class="row">${k.call === 'lift' ? '<button class="btn primary sm" data-a="callBuild">Build that session</button>' : k.call === 'cardio' && k.cardio ? '<button class="btn primary sm" data-a="callCardio">Log it when done</button>' : ''}<button class="btn ghost sm" data-a="callDrop">Clear</button></div></div>`;
+  <div class="row">${k.call === 'lift' ? '<button class="btn primary sm" data-a="callBuild">Build that session</button>' : k.call === 'cardio' && k.cardio ? '<button class="btn primary sm" data-a="callStart">Start it</button><button class="btn sm" data-a="callCardio">Log it</button>' : ''}<button class="btn ghost sm" data-a="callDrop">Clear</button></div></div>`;
 }
 
 // ---------- set-by-set coaching ----------
@@ -306,14 +307,33 @@ function autoListen() {
 const CKIND = { walk: 'Incline walk', run: 'Run', row: 'Row', other: 'Cardio' };
 const cGap = () => +S.mantra.cardioGap || 45;
 const cElapsed = c => ((c.end || Date.now()) - c.start) / 1000;
+// The line for the next mantra: the coach's lines in order (repeating), else the athlete's own mantra.
+const cLine = c => c.lines?.length ? c.lines[(c.said + c.skipped) % c.lines.length] : S.mantra.text.trim();
+const cRx = k => [k.where, k.min && `${k.min} min`, k.incline && `incline ${k.incline}%`, k.speed && `${k.speed} mph`].filter(Boolean).join(' · ');
+function startCardio(plan) {
+  if (S.active) return toast('Finish or discard the lifting workout first.');
+  if (S.activeCardio) return A.cardioResume();
+  ensureAudio();
+  S.activeCardio = { id: uid(), kind: plan?.kind || 'walk', start: Date.now(), next: Date.now(), said: 0, skipped: 0, // the first mantra opens the session
+    ...(plan ? { plan: { min: plan.min, where: plan.where, incline: plan.incline, speed: plan.speed, note: plan.note }, lines: plan.mantras || [] } : {}) };
+  if (plan) S.nextCardio = null;
+  ui.view = 'cardio'; closeSheet(); save(); render(); keepAwake(); allowAlerts();
+}
+// A plan from the coach: lifting, cardio, or lifting with cardio waiting after it on Today.
+function startPlan(p) {
+  if (!p.exercises.length && p.cardio) return startCardio(p.cardio);
+  startWorkout(p);
+  if (S.active && p.cardio) { S.nextCardio = { ...p.cardio, title: p.title }; save(); }
+}
+const cardioRow = k => `<div class="crow"><b>Then: ${CKIND[k.kind]}</b><span class="muted small">${esc(cRx(k))}${k.note ? ' · ' + esc(k.note) : ''}${k.mantras?.length ? ` · ${k.mantras.length} mantra lines` : ''}</span></div>`;
 function vCardio() {
-  const c = S.activeCardio, m = S.mantra.on && S.mantra.text.trim();
+  const c = S.activeCardio, m = S.mantra.on && cLine(c), t = c.plan;
   return `<header class="wtop"><button class="link" data-a="cardioBack">‹ Back</button><div class="wmeta"><span class="muted small">${CKIND[c.kind]}</span></div><button class="btn primary sm" data-a="cardioFinish">Finish</button></header>
-  <div class="cclock"><b id="cel" class="num">${clock(cElapsed(c))}</b><span class="muted small">${CKIND[c.kind]} · in progress</span></div>
+  <div class="cclock"><b id="cel" class="num">${clock(cElapsed(c))}</b><span class="muted small">${t ? `of ${clock(t.min * 60)} · ${esc(cRx({ ...t, min: 0 }) || CKIND[c.kind])}` : `${CKIND[c.kind]} · in progress`}</span>${t?.note ? `<span class="muted small">${esc(t.note)}</span>` : ''}</div>
   ${m ? `<section class="card"><div class="cnext"><span class="muted small" id="cnext">Next mantra soon</span><div class="meter"><i id="cbar"></i></div></div>
-    <p class="say">“${esc(S.mantra.text)}”</p><span class="muted small">Said ${c.said}${c.skipped ? ` · skipped ${c.skipped}` : ''}${S.mantra.echo ? ' · your voice replays in between' : ''}</span>
+    <p class="say">“${esc(cLine(c))}”</p><span class="muted small">${c.lines?.length ? `Line ${(c.said + c.skipped) % c.lines.length + 1} of ${c.lines.length} from the coach · ` : ''}Said ${c.said}${c.skipped ? ` · skipped ${c.skipped}` : ''}${S.mantra.echo ? ' · your voice replays in between' : ''}</span>
     <div class="field"><span>Mantra every</span>${chips('mantra.cardioGap', [[30, '0:30'], [45, '0:45'], [60, '1:00'], [90, '1:30'], [120, '2:00']], cGap())}</div>
-    <button class="btn wide" data-a="cardioNow">Say it now</button></section>` : '<p class="muted small pad">Mantras are off. Turn them on under You.</p>'}
+    <button class="btn wide" data-a="cardioNow">Say it now</button></section>` : `<p class="muted small pad">${S.mantra.on ? 'No mantra for this session: set yours under You → Mantra, or build the session with the coach and it writes the lines.' : 'Mantras are off. Turn them on under You → Mantra.'}</p>`}
   <div class="field"><span>Type</span>${chips('activeCardio.kind', [['walk', 'Incline walk'], ['run', 'Run'], ['row', 'Row'], ['other', 'Other']], c.kind)}</div>
   <button class="btn ghost wide danger" data-a="cardioDiscard">Discard</button>
   <div id="cframe">${cframeHtml()}</div>`;
@@ -323,15 +343,15 @@ function cframeHtml() {
   const url = c.img ? photoUrl(c.img) : '', bg = url ? ` style="background-image:url('${url}')"` : '';
   const status = { listening: '<span class="dot"></span> Listening', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Keep going.', miss: `${m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything'} · listening again`, error: esc(m.err) }[m.phase];
   return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
-    <span class="muted small">${CKIND[c.kind]} · <span id="cel2" class="num">${clock(cElapsed(c))}</span></span><p class="say">“${esc(S.mantra.text)}”</p><div class="mstat">${status}</div>
+    <span class="muted small">${CKIND[c.kind]} · <span id="cel2" class="num">${clock(cElapsed(c))}</span></span><p class="say">“${esc(c.line || cLine(c))}”</p><div class="mstat">${status}</div>
     ${m.phase === 'listening' ? '<div class="meter"><i id="mlevelc"></i></div>' : ''}
     <div class="row">${m.phase === 'error' ? '<button class="btn primary" data-a="cardioAgain">Try again</button>' : ''}${m.phase === 'ok' ? '' : '<button class="btn ghost" data-a="cardioSkip">Skip</button>'}</div></div></div>`;
 }
 function paintCframe() { const el = $('#cframe'); if (el) el.innerHTML = cframeHtml(); document.body.classList.toggle('lock', !!el?.innerHTML || $('#sheet').classList.contains('on')); }
 // The clock never stops: a mantra that isn't heard keeps listening, hands-free, until it is said or skipped.
 async function promptCardio() {
-  const c = S.activeCardio; if (!c || ui.cm || listening() || !S.mantra.on || !S.mantra.text.trim()) return;
-  stopEcho(); ensureAudio();
+  const c = S.activeCardio; if (!c || ui.cm || listening() || !S.mantra.on || !cLine(c)) return;
+  stopEcho(); ensureAudio(); c.line = cLine(c);
   ui.cm = { phase: 'listening' };
   if (S.mantra.imgs.length) { c.img = randomPhoto(); await loadPhoto(c.img); }
   cardioAttempt(c.id);
@@ -347,7 +367,7 @@ async function cardioAttempt(id) {
     let heard = '';
     if (clip) {
       set('checking'); heard = await transcribe(clip); if (!live()) return;
-      if (matches(heard, S.mantra.text)) {
+      if (matches(heard, S.activeCardio.line || cLine(S.activeCardio))) {
         const c = S.activeCardio; c.said++; c.next = Date.now() + cGap() * 1000; save(); navigator.vibrate?.(60);
         if (S.mantra.echo) startEcho(clip, () => S.activeCardio?.id !== id || !!S.activeCardio.end);
         set('ok'); await new Promise(r => setTimeout(r, 900));
@@ -361,7 +381,9 @@ async function cardioAttempt(id) {
 function cardioTick() {
   const c = S.activeCardio; if (!c) return;
   for (const k of ['#cel', '#cel2']) { const el = $(k); if (el) el.textContent = clock(cElapsed(c)); }
-  if (c.end || !S.mantra.on) return;
+  if (c.end) return;
+  if (c.plan && !c.hit && cElapsed(c) >= c.plan.min * 60) { c.hit = true; save(); beep(); toast(`${clock(c.plan.min * 60)} done. Finish when you're ready.`, 4000); }
+  if (!S.mantra.on) return;
   const left = (c.next - Date.now()) / 1000, n = $('#cnext'), bar = $('#cbar');
   if (n) n.textContent = ui.cm ? 'Say it now' : `Next mantra in ${clock(Math.max(0, left))}`;
   if (bar) bar.style.width = Math.max(0, Math.min(100, (1 - left / cGap()) * 100)) + '%';
@@ -441,7 +463,7 @@ function md(t) {
 function renderParts(text, mi) {
   return splitWorkoutBlocks(text).map((p, pi) => {
     if (p.pending) return `<div class="wcard muted small"><span class="spin"></span> Writing the session…</div>`;
-    if (p.plan) return `<div class="wcard"><b>${esc(p.plan.title || 'Session')}</b><ol>${p.plan.exercises.map(e => `<li>${esc(e.name)} <span class="muted">${esc(e.sets)} × ${esc(Array.isArray(e.reps) ? e.reps.join('–') : e.reps)}</span></li>`).join('')}</ol>${mi >= 0 ? `<button class="btn primary sm" data-a="coachPlan" data-mi="${mi}" data-pi="${pi}">Open this workout</button>` : ''}</div>`;
+    if (p.plan) return `<div class="wcard"><b>${esc(p.plan.title || 'Session')}</b><ol>${p.plan.exercises.map(e => `<li>${esc(e.name)} <span class="muted">${esc(e.sets)} × ${esc(Array.isArray(e.reps) ? e.reps.join('–') : e.reps)}</span></li>`).join('')}</ol>${p.plan.cardio ? `<span class="muted small">${p.plan.exercises.length ? 'Then ' : ''}${esc(p.plan.cardio.where || p.plan.cardio.kind || 'cardio')}, ${esc(p.plan.cardio.minutes)} min${p.plan.cardio.mantras?.length ? ` · ${p.plan.cardio.mantras.length} mantra lines` : ''}</span>` : ''}${mi >= 0 ? `<button class="btn primary sm" data-a="coachPlan" data-mi="${mi}" data-pi="${pi}">Open this workout</button>` : ''}</div>`;
     const t = p.text.trim(); return t ? `<div>${md(t)}</div>` : '';
   }).join('');
 }
@@ -623,8 +645,8 @@ function historySheet(id) {
 
 function planSheet() {
   const p = ui.plan;
-  openSheet(`<div class="eyebrow">~${estMinutes(p.exercises)} min · ${p.exercises.reduce((a, e) => a + e.sets.length, 0)} sets</div><h2>${esc(p.title)}</h2>${p.rationale ? `<p class="muted">${esc(p.rationale)}</p>` : ''}${planRows(p.exercises)}
-  <button class="btn primary big" data-a="planStart">Start workout</button><div class="row"><button class="btn ghost" data-a="planTpl">Save as template</button>${p.tplId ? `<button class="btn ghost" data-a="tplEdit" data-id="${p.tplId}">Edit</button><button class="btn ghost danger" data-a="tplDel" data-id="${p.tplId}">Delete</button>` : ''}</div>`);
+  openSheet(`<div class="eyebrow">~${(p.exercises.length ? estMinutes(p.exercises) : 0) + (p.cardio?.min || 0)} min${p.exercises.length ? ` · ${p.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(p.title)}</h2>${p.rationale ? `<p class="muted">${esc(p.rationale)}</p>` : ''}${p.exercises.length ? planRows(p.exercises) : ''}${p.cardio ? cardioRow(p.cardio).replace('Then: ', p.exercises.length ? 'Then: ' : '') : ''}
+  <button class="btn primary big" data-a="planStart">${p.exercises.length ? 'Start workout' : 'Start cardio'}</button><div class="row"><button class="btn ghost" data-a="planTpl">Save as template</button>${p.tplId ? `<button class="btn ghost" data-a="tplEdit" data-id="${p.tplId}">Edit</button><button class="btn ghost danger" data-a="tplDel" data-id="${p.tplId}">Delete</button>` : ''}</div>`);
 }
 
 function tplSheet() {
@@ -762,7 +784,7 @@ const A = {
     for (const x of l.later) { const t = w.exercises.find((q, i) => i !== ei && norm(q.name) === norm(x.name)); if (t) t.sets.filter(s => !s.done).forEach(s => put(x, t, s)); }
     l.applied = true; (e.coached = e.coached || []).push({ si: l.si, say: String(l.say).slice(0, 200) }); save(); render();
   },
-  startDraft() { const d = S.draft; S.draft = null; startWorkout(d); },
+  startDraft() { const d = S.draft; S.draft = null; startPlan(d); },
   draftTpl() { S.templates.push(planToTpl(S.draft)); save(); render(); toast('Saved to templates'); },
   draftDrop() { S.draft = null; save(); render(); },
   emptyStart() { startWorkout({ title: 'Workout', exercises: [] }); },
@@ -779,7 +801,7 @@ const A = {
     ui.tpl = null; save(); closeSheet(); render(); toast('Template saved');
   },
   tplDel(el) { if (!confirm('Delete this template?')) return; S.templates = S.templates.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); },
-  planStart() { startWorkout(ui.plan); },
+  planStart() { startPlan(ui.plan); },
   planTpl() { S.templates.push(planToTpl(ui.plan)); save(); closeSheet(); render(); toast('Saved to templates'); },
   coachPlan(el) { try { ui.plan = planToWorkout(splitWorkoutBlocks(S.chat[+el.dataset.mi].content)[+el.dataset.pi].plan); save(); planSheet(); } catch (e) { toast(e.message); } },
   // picker
@@ -826,13 +848,10 @@ const A = {
     addWorkout(fin); S.active = null; ui.view = null; ui.tab = 'today'; wake?.release?.(); save(); render(); summarySheet(fin, prs);
   },
   // walks
-  cardioStart() {
-    if (S.active) return toast('Finish or discard the lifting workout first.');
-    if (S.activeCardio) return A.cardioResume();
-    ensureAudio();
-    S.activeCardio = { id: uid(), kind: 'walk', start: Date.now(), next: Date.now(), said: 0, skipped: 0 }; // the first mantra opens the session
-    ui.view = 'cardio'; save(); render(); keepAwake(); allowAlerts();
-  },
+  cardioStart() { startCardio(null); },
+  cardioNext() { startCardio(S.nextCardio); },
+  cardioNextDrop() { S.nextCardio = null; save(); render(); },
+  callStart() { startCardio(checkin().call.cardio); },
   cardioResume() { const c = S.activeCardio; if (c.end) return A.cardioFinish(); ensureAudio(); ui.view = 'cardio'; render(); keepAwake(); },
   cardioBack() { cancelListen(); ui.cm = null; ui.view = null; render(); },
   cardioNow() { ensureAudio(); promptCardio(); },
@@ -842,7 +861,7 @@ const A = {
   cardioFinish() {
     const c = S.activeCardio; cancelListen(); stopEcho(); ui.cm = null; c.end = c.end || Date.now(); save();
     const min = Math.round((c.end - c.start) / 6000) / 10;
-    ui.cardio = { kind: c.kind, min, dist: '', incline: c.kind === 'walk' ? 10 : '', speed: '', hr: '', cal: '', date: dayKey(), live: c.id,
+    ui.cardio = { kind: c.kind, min, dist: '', incline: c.plan?.incline || (c.kind === 'walk' ? 10 : ''), speed: c.plan?.speed || '', hr: '', cal: '', date: dayKey(), live: c.id,
       from: `Timed: ${clock((c.end - c.start) / 1000)}${c.said || c.skipped ? `, mantra said ${c.said}×${c.skipped ? `, skipped ${c.skipped}` : ''}` : ''}. Add distance, incline and speed from the machine, then log it.` };
     ui.view = null; render(); cardioSheet();
   },

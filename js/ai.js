@@ -157,7 +157,18 @@ const TONE = {
   balanced: 'Tone: direct and warm. Say what is wrong plainly, then what to do.',
   gentle: 'Tone: calm and encouraging, still specific and honest.',
 };
-const SCHEMA = '{"title": string, "rationale": string (2 sentences max, why this session today), "exercises": [{"name": string, "sets": int, "reps": [low, high], "rir": int 0-4, "rest_sec": int, "weight": number|null (working load from their history, null if unknown), "note": string (one short cue or empty), "mantra": string|null (optional: a short line the athlete says out loud before every set of this lift; null keeps their own), "set_mantras": [string|null]|null (optional: one per set, overrides the lift mantra for that set), "muscle": one of chest|back|shoulders|biceps|triceps|quads|hamstrings|glutes|calves|abs}]}';
+const SCHEMA_EX = '{"title": string, "rationale": string (2 sentences max, why this session today), "exercises": [{"name": string, "sets": int, "reps": [low, high], "rir": int 0-4, "rest_sec": int, "weight": number|null (working load from their history, null if unknown), "note": string (one short cue or empty), "mantra": string|null (optional: a short line the athlete says out loud before every set of this lift; null keeps their own), "set_mantras": [string|null]|null (optional: one per set, overrides the lift mantra for that set), "muscle": one of chest|back|shoulders|biceps|triceps|quads|hamstrings|glutes|calves|abs}]';
+const schema = () => `${SCHEMA_EX}, "cardio": null | ${cardioSchema()} (cardio to do after the lifting, or the whole session when exercises is empty)}`;
+
+const KINDS = ['walk', 'run', 'row', 'other'];
+const mGap = () => +S.mantra.cardioGap || 45;
+// The cardio part of a plan. "mantras": lines said in order, one per interval of the timed session.
+const cardioSchema = () => `{"kind": "walk"|"run"|"row"|"other", "where": string (e.g. "treadmill", "outside", "rower"), "minutes": integer, "incline": number|null, "speed": number|null (mph), "note": string (one short cue: effort, heart rate or pace)${S.mantra.on ? `, "mantras": [string] (lines the athlete says out loud during the session, one every ${mGap()} seconds, in order: about minutes×60÷${mGap()} lines, at most 40, they repeat after the last; short, first person, one breath; built from their standing instructions about mantras where they have any)` : ''}}`;
+export function normCardio(c) {
+  if (!c || typeof c !== 'object') return null;
+  const lines = Array.isArray(c.mantras) ? c.mantras.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 120)).slice(0, 40) : [];
+  return { kind: KINDS.includes(c.kind) ? c.kind : 'other', where: String(c.where || '').slice(0, 40), min: clamp(c.minutes, 5, 180, 30), incline: +c.incline > 0 ? +c.incline : '', speed: +c.speed > 0 ? +c.speed : '', note: String(c.note || '').slice(0, 160), ...(lines.length ? { mantras: lines } : {}) };
+}
 
 export function systemPrompt(checkin) {
   return `You are the coach inside Hyper, a personal hypertrophy training app. One athlete, their data is below.
@@ -166,7 +177,7 @@ ${TONE[S.ai.tone] || TONE.blunt}
 Be specific: exercises, sets, reps, loads, numbers from their log. Keep answers short unless asked for depth. Plain text with light markdown.
 ${S.mantra.on ? `Mantra: before each set the athlete says a line out loud and the app checks it by voice; their default is "${S.mantra.text}", but if their standing instructions say what the mantra should be, that wins: put it on every lift. In a workout block you may give a lift its own "mantra", or particular sets "set_mantras" (e.g. the last, hardest set), when a different line would help: short, first person, said in one breath, under 10 words. Leave them null otherwise.\n` : ''}When you prescribe a session or the athlete asks you to build/save a workout or template, include exactly one fenced code block tagged workout containing JSON of this shape (the app turns it into a startable workout):
 \`\`\`workout
-${SCHEMA}
+${schema()}
 \`\`\`
 For multi-day splits, describe the split in text and put only the next session in the block unless asked for a specific day.
 
@@ -187,7 +198,7 @@ export function splitWorkoutBlocks(text) {
   let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) parts.push({ text: text.slice(last, m.index) });
-    if (m[2]) { const j = extractJSON(m[1]); parts.push(j && Array.isArray(j.exercises) ? { plan: j } : { text: m[1] }); } else parts.push({ pending: true });
+    if (m[2]) { const j = extractJSON(m[1]); parts.push(j && (Array.isArray(j.exercises) || j.cardio) ? { plan: { exercises: [], ...j } } : { text: m[1] }); } else parts.push({ pending: true });
     last = re.lastIndex;
   }
   if (last < text.length) parts.push({ text: text.slice(last) });
@@ -212,14 +223,15 @@ export function planToWorkout(j, source = 'coach') {
     if (Array.isArray(e.set_mantras)) item.sets.forEach((s, i) => { if (line(e.set_mantras[i])) s.mantra = line(e.set_mantras[i]); });
     exercises.push(item);
   }
-  if (!exercises.length) throw new Error('The model returned no usable exercises. Try again or pick another model.');
-  return { title: String(j.title || 'Coach session').slice(0, 60), source, rationale: String(j.rationale || '').slice(0, 400), exercises, est: estMinutes(exercises) };
+  const cardio = normCardio(j.cardio);
+  if (!exercises.length && !cardio) throw new Error('The model returned no usable exercises. Try again or pick another model.');
+  return { title: String(j.title || (cardio && !exercises.length ? 'Cardio' : 'Coach session')).slice(0, 60), source, rationale: String(j.rationale || '').slice(0, 400), exercises, ...(cardio ? { cardio } : {}), est: estMinutes(exercises) + (cardio ? cardio.min : 0) };
 }
 
 export async function generateAI(checkin) {
   const text = await chat([
     { role: 'system', content: systemPrompt(checkin) },
-    { role: 'user', content: `Build today's session for the check-in above. Fit the time available including rests. Choose the focus from what is recovered and furthest behind on weekly sets unless a focus was requested. Use loads from my log where they exist. Reply with ONLY the JSON object: ${SCHEMA}` },
+    { role: 'user', content: `Build today's session for the check-in above. Fit the time available including rests. Choose the focus from what is recovered and furthest behind on weekly sets unless a focus was requested. Use loads from my log where they exist. Decide what today should be from recovery, soreness, the week's lifting and cardio, time available and my standing instructions: lifting, cardio, or lifting then cardio. For a cardio-only day, exercises is [] and cardio is set; for lifting only, cardio is null. Cardio can only use machines I own, or a walk/run outside. Reply with ONLY the JSON object: ${schema()}` },
   ], { json: true, kind: 'build' });
   const j = extractJSON(text);
   if (!j) throw new Error('The model did not return a workout. Try again or pick another model.');
@@ -230,13 +242,13 @@ export async function generateAI(checkin) {
 export async function dayCall(checkin) {
   const text = await chat([
     { role: 'system', content: systemPrompt(checkin) },
-    { role: 'user', content: `Make today's call for the check-in above: lift, cardio, or rest. Weigh lifts in the last 7 days against my target, hours since each muscle was trained, soreness, energy, sleep, time available, recent session ratings, food, my note for today and my standing instructions. Cardio can only use machines I own, or a walk/run outside. Reply with ONLY this JSON: {"call": "lift"|"cardio"|"rest", "headline": string (max 8 words, the instruction itself, e.g. "Treadmill, 30 minutes at incline 10"), "why": string (max 2 sentences, cite my numbers), "focus": "full"|"upper"|"lower"|"push"|"pull"|"legs"|null (only for lift), "cardio": null | {"kind": "walk"|"run"|"row"|"other", "where": string (e.g. "treadmill", "outside", "rower"), "minutes": integer, "incline": number|null, "speed": number|null (mph), "note": string (one short cue: effort, heart rate or pace)}}` },
+    { role: 'user', content: `Make today's call for the check-in above: lift, cardio, or rest. Weigh lifts in the last 7 days against my target, hours since each muscle was trained, soreness, energy, sleep, time available, recent session ratings, food, my note for today and my standing instructions. Cardio can only use machines I own, or a walk/run outside. Reply with ONLY this JSON: {"call": "lift"|"cardio"|"rest", "headline": string (max 8 words, the instruction itself, e.g. "Treadmill, 30 minutes at incline 10"), "why": string (max 2 sentences, cite my numbers), "focus": "full"|"upper"|"lower"|"push"|"pull"|"legs"|null (only for lift), "cardio": null | ${cardioSchema()}}` },
   ], { json: true, kind: 'call' });
   const j = extractJSON(text);
   if (!j || !['lift', 'cardio', 'rest'].includes(j.call)) throw new Error('The model did not make a call. Try again or pick another model.');
-  const c = j.call === 'cardio' && j.cardio && typeof j.cardio === 'object' ? j.cardio : null;
+  const c = j.call === 'cardio' ? normCardio(j.cardio) : null;
   return { call: j.call, headline: String(j.headline || '').slice(0, 80), why: String(j.why || '').slice(0, 400), focus: j.focus || null, model: S.ai.model,
-    cardio: c ? { kind: ['walk', 'run', 'row', 'other'].includes(c.kind) ? c.kind : 'other', where: String(c.where || '').slice(0, 40), min: clamp(c.minutes, 5, 180, 30), incline: +c.incline > 0 ? +c.incline : '', speed: +c.speed > 0 ? +c.speed : '', note: String(c.note || '').slice(0, 160) } : null };
+    cardio: c };
 }
 
 // The playbook: have the strongest model read everything once and write down the standing rules
