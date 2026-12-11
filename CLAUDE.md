@@ -1,0 +1,313 @@
+# Hyper: how the app works
+
+Read this before changing anything. It describes the code as it stands, the decisions behind it, and how the
+owner wants changes made and shipped. Keep it current: when you change how something works, update the matching
+section in the same commit.
+
+## What it is
+
+Hyper is a hypertrophy coach for one person training in a home gym. It is a static web app (plain ES modules, no
+build step, no framework, no dependencies beyond the vendored RNNoise) that also ships as an iPhone app: GitHub
+Actions wraps the same files in a Capacitor 9 shell and publishes an unsigned `Hyper.ipa`. The owner sideloads the
+IPA and uses the iPhone app day to day. Treat the iPhone (WKWebView) as the real target; Chromium is only the test
+bench.
+
+The repo is named `acnhpoker` for historical reasons; it holds only Hyper.
+
+## The owner and how they want work done
+
+- **Releases.** Standing instruction: when a change is finished and tested, release it to the IPA without asking
+  (see "Release" below). Report when the new IPA is actually on the release page, not before.
+- **The coach model.** They run DeepSeek (`deepseek/deepseek-v4.1-flash-1017`) as the coach because it follows
+  their standing instructions; stronger models refused or watered some of them down. The code default is still
+  `anthropic/claude-sonnet-5.5`; their pick lives in their phone's saved state. They plan to audit progress with a
+  stronger model every few weeks via the playbook (see "Playbook").
+- **Their instructions win.** Their standing instructions outrank the app's own coaching defaults (see "Precedence").
+  Do not add prompt rules that override what the athlete asked for, and do not prescribe mantra wording styles:
+  mantra content comes from their instructions.
+- **Tone.** The coach's default tone is blunt: a friend who lifts, no cheerleading, no lectures about rest or
+  bedtime. Keep it that way.
+- **Verify before claiming.** They test on the phone and notice when something "works" only on paper. Test
+  changes in a real browser with Playwright (see "Testing"), with real model calls where the change touches the
+  coach.
+
+## Layout
+
+```
+index.html              shell: <main id="app">, <nav id="tabs">, <div id="sheet">, <div id="toast">; loads js/app.js
+css/app.css             all styles
+sw.js                   service worker, network-first; CACHE name must be bumped every release
+manifest.webmanifest, icon.svg
+js/data.js              static data: MUSCLES (with weekly set targets), EQUIPMENT, SESSION_TYPES, EXERCISES, guessers
+js/store.js             state S (localStorage), save/load/migrations, and every analytic the rest reads
+js/engine.js            offline training logic: today's call, progression, load guard, quick builder, progress flags
+js/ai.js                OpenRouter: chat(), the coach's prompt and context, AI builds, live coach, playbook
+js/app.js               all UI: views, sheets, actions, workout and cardio flow, mantra flow, events, SW reload
+js/mantra.js            mantra lines, I/You conversion, mic recording with voice detection, transcription, matching
+js/voice.js             RNNoise clean-up, echo playback (looping <audio>), chime, audio unlock
+js/photos.js            mantra pictures in IndexedDB; shuffled deck so none repeats before all are shown
+js/native.js            Capacitor bridges: Apple Health, local notifications, share sheet. No-ops in a browser
+js/nutrition.js         read-only bridge to the owner's separate Nutrition web app (same github.io origin)
+js/importers.js         Strong CSV and Withings CSV import
+js/charts.js            tiny SVG line chart
+js/vendor/rnnoise/      RNNoise WebAssembly (Apache-2.0)
+native/                 Capacitor project inputs: package.json, capacitor.config.json, App.entitlements, icon
+.github/workflows/ios.yml   builds and publishes the IPA
+```
+
+## State
+
+Everything lives in one object, `S`, saved as JSON in localStorage under `hyper.v1` (`js/store.js`).
+`defaults()` lists every top-level key with a comment; read it first. Key parts:
+
+- `profile` (units, experience, `daysPerWeek` = weekly lift target, `sessionMin`, body `notes`), `equipment`,
+  `gear` (bar weights, plates like `45x2`, dumbbell step), `equipInfo` (per-equipment `max` load and quirks).
+- `ai`: OpenRouter `key`, `model` (the coach), `tone`, `instructions` (standing instructions, up to 4000 chars),
+  `live` (set-by-set mode: off/button/auto), `liveModel`, `playbook`, `playbookAt`, `bookModel`, `spend`.
+- `mantra`: `on`, `text` (default line), `auto` (listen when rest ends), `model` (transcription override),
+  `imgs` (photo ids), `seen` (deck state), `echo`, `gap`, `cardioGap`, `voice` (`'i'` or `'you'`).
+- `exInfo[exId]`: `note` (standing per-lift note every model reads), `avoid` (ruled out), `muscles` (the owner's
+  correction of primary/secondary muscles, applied everywhere).
+- `today` (today's check-in: energy, sleep, time, focus, sore, note, `food` {kcal, p, c, f, lastAteAt, fasted}),
+  `draft` (built, not started), `active` (workout in progress), `activeCardio`, `nextCardio`.
+- `workouts` (finished, ascending by start; lifts have `exercises`, cardio has `cardio`), `templates`,
+  `customExercises`, `body`, `sleepLog`, `foodLog` (one entry per day, last 120 days), `vitals`, `chat`.
+
+`load()` merges saved state over `defaults()` one level deep: a new nested key in an existing object (e.g.
+`S.mantra.voice`) gets its default only if you add it to `defaults()`. Migrations go at the end of `load()`
+(there is one already: folding the removed `voiceInstructions` back into `instructions`). Never lose the owner's
+data in a migration; their log is the whole value of the app.
+
+`S.workouts` items: `{ id, title, source ('coach'|'quick'|'template'|'custom'|'cardio'), rationale, start, end,
+checkin (snapshot), planned, exercises: [{ exId, name, repRange, rir, restSec, note, hint, plan, mantra,
+sets: [{ w, r, t, rir, rl, rr, done, said, img, mantra }] }], post: { effort, tags, notes }, deload?, cardio? }`.
+`set.said` is the heard text, or `'skipped'`. Per-side reps `rl`/`rr`: the weaker side becomes `r`.
+
+## Exercises and muscles
+
+- `EXERCISES` rows are `[name, primary, secondary[], equipment[], kind ('c'|'i'), pattern, load ('bb'|'db'|'machine'|'bw')]`.
+  Order within a muscle is the quick builder's preference order.
+- **Ids are `slug(name)`**: `Bench Press (Barbell)` becomes `bench-press-barbell`. An unknown id falls back to
+  primary `back`, which silently miscounts volume. When writing tests or seed data, use real ids.
+- The coach can invent exercises: `planToWorkout` makes a custom exercise with the muscles the model gave
+  (`muscle`, `also`), falling back to `guessMuscle`/`guessLoad`. Each exercise shows a small muscles line; tapping
+  it lets the owner correct the muscles, stored in `exInfo[id].muscles`, which bumps `musVer` so cached lookups
+  and past volume recount.
+- Weekly volume (`muscleVolume`) counts primary sets as 1 and secondary as 0.5. `lastHit` uses the same rule.
+  Targets are in `MUSCLES`. `loadCap(ex)` is the heaviest load the owner's gear allows.
+
+## The training engine (`js/engine.js`, offline)
+
+- `needMap(checkin)`: per muscle, sets done in 7 days against target, hours since last hit, recovery, priority.
+- `recommend(checkin)`: the Today header. Order of checks: already lifted today; short sleep (<5 h; walk/rest if
+  the weekly goal is met, else light lift or walk); deload with the goal met (walk); goal met (5+ days: walk; else
+  bonus session or walk, under 6 h sleep says walk); energy 1 and lifted yesterday (walk); deload week in progress
+  or due (lighter week); otherwise the focus furthest behind.
+- `progression(exId, repRange)`: double progression against the last time the lift was done. `beat` (all top sets
+  at the top of the range or easy) adds one load step; `met` asks for one more rep per set; `short` holds or drops.
+- `makeExercise(...)`: builds a planned lift with loads, hint text and warm-ups. **Weight guard:** a coach-supplied
+  load above what the last session earned is held at the earned load (last load after a short session, last +
+  one step after met/beat), and the hint says why.
+- `generateLocal(checkin)`: the offline "Quick build". Sizes the session from time, energy, sleep, the owner's real
+  pace and completion rate, and the last session rating; picks staples first; avoids maxed-out and stalled lifts;
+  halves volume at RIR 3 during a deload.
+- `trainingFlags()`: what a coach watching the log would notice, computed from data so no model has to:
+  - `stalls`: a lift done 3+ times in 8 weeks (last within 3) with no better top set in its last 3 sessions.
+  - `capped`: at the equipment's top load with sets past max(20, top of range + 5) reps.
+  - `deload`: 5+ straight full weeks with 2+ lifts slipping or 3 of the last 4 sessions rated hard/crushed, or 8
+    weeks regardless. Once a deload session is logged (`workout.deload`, or a title matching deload/lighter) it
+    runs as a 7-day block (`{active, day}`) and the streak restarts after it.
+- `liveAdjust`/`offTarget`: the offline set-by-set fallback.
+
+## The coach (`js/ai.js`)
+
+All model calls go through `chat(messages, { json, model, kind, quick, onToken, signal })` to OpenRouter. `kind`
+labels the spend (`build`, `chat`, `call`, `live`, `book`, `vision`, `mantra`) shown under You → Coach. `quick`
+turns extended thinking off (or low) for the between-set calls.
+
+### Prompt structure and precedence
+
+`systemPrompt(checkin)` is, in order:
+1. `rulesTop()`: the athlete's standing instructions, verbatim, stated to outrank everything else in the prompt
+   (the app's principles, tone and mantra defaults, and the model's own preferences). Only equipment limits,
+   injuries in the body notes, and the reply format override them. They sit at the top, not in the data: models
+   treat instruction-like text inside data as something to be wary of.
+2. Identity, then the training principles paragraph (volume, frequency, RIR, double progression, calibrate to
+   what was actually done, nutrition read, equipment limits, rest/cardio days are legitimate, act on lines marked
+   "computed by the app").
+3. Tone, mantra paragraph (mantra wording comes from their standing instructions), the workout JSON format.
+4. `--- ATHLETE DATA ---` then `buildContext(checkin)`.
+
+Effective precedence: **standing instructions > today's note > playbook > the app's principles.**
+`liveCoach` uses the same `rulesTop()` at the top of its system message.
+
+### What the coach sees (`buildContext`)
+
+Now; athlete profile; body notes; the playbook; per-lift standing notes; lifts ruled out; equipment with limits;
+today's check-in including food eaten so far and hours since last ate; weekly sets per muscle (this week / last
+week / target, hours since hit); the last 10 sessions with prescription vs what was done, RIR, ratings, conditions
+and notes, food before each; cardio sessions including post-cardio ratings and mantra counts; strength trends;
+the computed flags (`STALLED`, `AT THE EQUIPMENT'S HEAVIEST LOAD`, `DELOAD SIGNAL` / `DELOAD WEEK IN PROGRESS`);
+left/right gaps; bodyweight, sleep, Apple Health vitals; 14 days of the food log; capacity (real minutes per set,
+completion rate).
+
+### Calls
+
+- `generateAI(checkin, force)`: "Build with coach". The model first decides the day: `lift`, `cardio`, `both`, or
+  `rest` (short sleep, weekly target met, soreness, food all count; it must not default to lifting). `force` (the
+  "Train anyway" button after a rest call) removes rest. A rest answer returns `{ rest: true, ... }` and Today
+  shows a rest card. Then **week check** (`weekGap`): if the plan gives 2+ sets to a muscle already past target
+  (ending above 130%) while a recovered big muscle is under half its target with 0 sets, the coach gets one retry
+  with the numbers. Titles matching deload/lighter mark the plan `deload: true`.
+- `planToWorkout(j)`: turns the model's JSON into a workout (finds or creates exercises, clamps numbers, keeps
+  per-lift and per-set mantras, normalises cardio with `normCardio`).
+- `dayCall(checkin)`: quick lift/cardio/rest answer (kept for the API; the Today screen uses `generateAI`).
+- `liveCoach(w, ei, si)`: set-by-set. Small prompt (instructions, playbook, equipment, check-in, this session,
+  last time on this lift, the set just logged) so it is fast and cheap enough for every set; returns what to say
+  and new targets for the remaining sets and later lifts. Runs on `ai.liveModel` if set.
+- `writePlaybook()`: see below. Runs on `ai.bookModel` if set.
+- `readCardioImage()`: reads a treadmill/rower screenshot into a cardio log.
+
+### Playbook
+
+`ai.playbook`: at most 14 short, checkable bullets of standing rules about the owner's body (staples, what to avoid
+and its replacement, left/right handling, recoverable volume, what to do when a load is capped). Written by hand or
+by "Write it from my log", which sends the whole context to `bookModel` (meant to be the strongest model, since it
+runs rarely). Revising keeps rules the owner evidently wrote. It rides along in every coach call (builds, chat,
+debriefs, set-by-set). Nothing rewrites it automatically.
+
+### Removed on purpose: split numbers/words coach
+
+A "model for the numbers" (strong model builds sets and loads) plus the coach model writing the words and
+mantras was built and then removed. The numbers model could not program things only the voice instructions asked
+for (e.g. an ab focus with a particular way of doing crunches), so one model must read everything. Do not bring it
+back without the owner asking.
+
+## Mantra system
+
+Before each set the owner says a line out loud; the set stays locked until the phone hears it.
+
+- **Which line:** `mantraFor(e, s)` = the set's own line, else the lift's, else `S.mantra.text`, then `voiced()`
+  converts to second person when `S.mantra.voice === 'you'` (I→you, I'm→you're, my→your, me→you, ...). The coach
+  writes lift/set lines and cardio lines from the owner's standing instructions. Nothing stored is converted.
+- **Listening:** `record()` in `js/mantra.js`. Phases: `opening` ("Opening mic…") until the mic is actually live
+  (`onReady`), then `listening` ("Listening, go" + a short vibration), `checking`, then `ok`/`miss`/`error`.
+  Voice detection learns the room's floor, then ends after `quietMs` (1200) of quiet once speech lasted at least
+  `400 + words*380` ms; hard cap `max(9000, 2500 + words*900)`. Slow, paused delivery must not be cut off.
+  Dead mic detection (no signal after 1.2 s, or ended tracks) retries once. Aborting releases the mic at once.
+  `navigator.audioSession.type` is `play-and-record` while listening and `playback` after.
+- **Checking:** `transcribe()` sends the clip to OpenRouter's transcription endpoint (`qwen/qwen3-asr-0.6b`, backup
+  `openai/whisper-large-v3-turbo`), deliberately without the expected line as a prompt. `matches()` normalises
+  contractions and allows about one word error per five words of the target.
+- **Picture:** with mantra pictures added, each set fills the screen with one (`randomPhoto()`: a shuffled deck
+  persisted in `S.mantra.seen`, no repeats until all are shown, none back to back). On success the words disappear,
+  the picture holds for one playback of the owner's own clip, then fades (`holdThenFade`, `.mframe.fade`).
+- **Echo:** the clip that passed is cleaned with RNNoise and loops every `gap` seconds through the set
+  (`echoPlayer`: an `<audio>` element looping a WAV with the gap baked in, so it keeps playing when the app is in the
+  background; `UIBackgroundModes audio` is set in the IPA). A chime plays when a mantra is due.
+- **Count:** the mantra box shows how many times a mantra has been said, across sets and cardio.
+- **Skips** are logged (`said: 'skipped'`) and the coach sees them. Skipping must leave the mic usable next time.
+- **Timed cardio:** a running clock; the mantra comes up every `cardioGap` seconds or before each hard interval,
+  without stopping the clock; a miss keeps listening hands-free until said or skipped.
+
+## Food
+
+The iPhone app cannot open the Nutrition web app, so the check-in has "Eaten so far today" (kcal, optional protein,
+carbs, fat) and "Last ate" chips. `syncFood()` keeps one `foodLog` entry per day. The coach reads today's intake,
+hours since eating, food before each past session, and 14 days of food against training, as a trainer would.
+In a browser the Nutrition bridge (`js/nutrition.js`) still works when both apps share the origin.
+
+## Cardio
+
+Logged from the timed clock, by hand, from a screenshot, or from Apple Health. The coach plans cardio from the
+owner's own numbers (`CARDIO_RULES`): steady incline walk, steady or long run, run/walk or hard/easy intervals
+with segments. Treadmill limits in equipment notes are hard ceilings. After cardio there is a post-session sheet
+(rating, conditions, notes), and debriefs include cardio.
+
+## UI conventions (`js/app.js`)
+
+- `render()` rebuilds `#app` with `innerHTML` for the current view: `onboard`, `workout`, `cardio`, or a tab
+  (`today`, `history`, `progress`, `coach`, `you`). Views are `vToday()`, `vWorkout()`, etc. Tabs are hidden
+  during a workout or cardio.
+- **Actions:** one click listener finds the nearest `[data-a]` and calls `A[name](el)`. Add new actions to `A`.
+- **Binding:** `data-bind="path"` writes the input's value into `S` (or `ui.` paths) on input; `data-num` makes it
+  a number; `data-render="1"` re-renders on input, `"blur"` on change. `chips(path, options, current)` renders
+  choice chips (`data-a="set"`).
+- `ui` holds transient, unsaved UI state. `openSheet(html)`/`closeSheet()` show the bottom sheet; `toast(msg)`.
+- `save()` writes now, `saveSoon()` debounces.
+- The mantra frame and cardio frame paint separately (`paintFrame`, `paintCframe`) so the clock and meter do not
+  re-render the page.
+- Escape all user and model text with `esc()` before putting it in HTML.
+
+## Service worker and updates
+
+`sw.js` is network-first with `cache: 'no-cache'` and falls back to cache offline. **Bump `CACHE` (`hyper-vNN`)
+in every release**: a changed `sw.js` is how open copies learn to reload. New files must be added to `SHELL`.
+The app reloads itself on a controller change once idle (not mid-mantra, mid-build, or while typing). The cache
+version is shown under You.
+
+## iPhone build
+
+`.github/workflows/ios.yml` runs on `macos-latest` for pushes to `claude/**` touching `js/`, `css/`, `index.html`,
+`icon.svg`, `native/` or the workflow (docs-only commits do not build). It copies the web files into
+`native/www`, injects `capacitor.js` and `window.HYPER_BUILD`, adds the Health, microphone and background-audio
+entries to Info.plist, builds unsigned, ad-hoc signs with the HealthKit entitlement, and uploads `Hyper.ipa`.
+**Only the run on the default branch publishes** to the `ios-latest` release.
+
+`js/native.js` (`isNative`) adds Apple Health (weight, sleep, cardio, resting HR, HRV; read-only), lock-screen
+rest and cardio alerts, and share-sheet backup export. Every function is a no-op in a browser.
+
+iOS WKWebView quirks this code already handles; keep them in mind:
+- MediaRecorder `onstop` may never fire; waits are capped.
+- A second `getUserMedia` mutes the previous track; a mic can come back dead. Hence the dead-mic retry and
+  releasing the stream immediately on abort.
+- Audio must be unlocked by a user gesture (`unlockAudio` on pointerdown). Web Audio stops in the background;
+  media elements keep playing with the background-audio mode, which is why echo and chime use `<audio>`.
+- The IPA's data is separate from the website's (backup/restore moves it).
+
+## Release
+
+Development branch for this work: `claude/vigilant-edison-tqhpku`. The default branch, which publishes the IPA,
+is `claude/focused-allen-leiree`. To release:
+
+1. Syntax-check changed modules (copy to a `.mjs` file and run `node --check`), test (below), bump `CACHE` in
+   `sw.js`.
+2. Commit on the development branch and push it.
+3. Fast-forward the default branch:
+   `git fetch origin claude/focused-allen-leiree && git merge-base --is-ancestor FETCH_HEAD HEAD && git push origin HEAD:claude/focused-allen-leiree`
+4. Find the default-branch run of `ios.yml`
+   (`gh api "repos/antiadvocate/acnhpoker/actions/workflows/ios.yml/runs?per_page=2"`). macOS runners are often
+   scarce: a run can sit queued or end `cancelled`/`failure` with zero steps. That is not a code failure: rerun it
+   (`gh api -X POST .../actions/runs/<id>/rerun-failed-jobs`). A failure with steps is real: read the log.
+5. If an older run is still queued, cancel it, or it can finish later and overwrite the new IPA with older code.
+6. Confirm `gh api repos/antiadvocate/acnhpoker/releases/tags/ios-latest` shows a fresh `Hyper.ipa` timestamp
+   before telling the owner to install.
+
+Never put model identifiers in commits or code comments beyond the model ids the app itself uses.
+
+## Testing
+
+- Serve the repo: `python3 -m http.server 8765`, then drive it with Playwright (Chromium is preinstalled in the
+  cloud environment). Import modules inside the page with `await import('/js/store.js')` etc. and seed `S`
+  directly; clear localStorage in an init script.
+- Fake microphone for mantra tests: launch Chromium with `--use-fake-ui-for-media-stream`,
+  `--use-fake-device-for-media-stream` and `--use-file-for-fake-audio-capture=<wav>` (a spoken clip, e.g. made
+  with a TTS model, padded with silence).
+- Real coach calls: in the cloud environment the proxy authenticates `openrouter.ai`, so set `S.ai.key` to a dummy
+  like `sk-or-v1-dummy`. DeepSeek costs fractions of a cent per build; test coach changes on it, since it is what
+  the owner runs.
+- A useful audit pattern: simulate 14 days (check-in → build → a simulated lifter performs it from an estimated
+  max with fatigue, sleep and food effects → log → next day), then grade sets landing in range, progression
+  direction, weekly sets per muscle, equipment and constraint violations, and day calls on hard days (short sleep,
+  underfed, sore, short on time, a cranky joint). Remember the simulated lifter keeps repping past the target on
+  lighter loads, which inflates "too light" on deload days.
+- Fake time by overriding `Date` in an init script when a test needs days to pass.
+
+## Known weak spots
+
+- DeepSeek tends to prescribe loads too heavy on a first guess and to lift more often than the weekly target
+  (6 vs 4 in the audit), and once lifted on a very underfed day where a stronger model rested. App-side checks
+  (weight guard, week check, flags) catch part of this; a deterministic guard for lift count and food is a
+  possible next step.
+- The offline quick builder always builds a lift if pressed; the header can still say walk.
+- `dayCall` is unused by the UI.
