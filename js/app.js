@@ -243,7 +243,7 @@ const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 function liveBox(e, ei) {
   const l = e.live; if (!l) return '';
   if (l.loading) return `<div class="live"><span class="muted small"><span class="spin"></span> Coach is reading set ${l.si + 1}…</span></div>`;
-  const what = x => [x.w ? `${fmt(x.w)} ${U()}` : '', x.r ? `${x.r} reps` : ''].filter(Boolean).join(' × ');
+  const what = x => [[x.w ? `${fmt(x.w)} ${U()}` : '', x.r ? `${x.r} reps` : ''].filter(Boolean).join(' × '), x.mantra ? `new line “${x.mantra}”` : ''].filter(Boolean).join(', ');
   const ch = [...l.sets.map(x => `Set ${x.set}: ${what(x)}`), ...l.later.map(x => `${x.name}: ${what(x)}`)];
   return `<div class="live"><div class="eyebrow">${l.src === 'coach' ? 'Coach' : 'App math'} · after set ${l.si + 1}</div><p>${esc(l.say)}</p>${ch.length ? `<span class="muted small">${ch.map(esc).join(' · ')}</span>` : ''}
   <div class="row">${l.applied ? '<span class="tag on">Applied</span>' : ch.length ? `<button class="btn primary sm" data-a="liveApply" data-ei="${ei}">Apply</button>` : ''}<button class="btn ghost sm" data-a="liveDismiss" data-ei="${ei}">Dismiss</button></div></div>`;
@@ -307,12 +307,14 @@ function feltBox(x, at, action, tone = x?.tone) {
   const b = (v, l) => `<button class="${x.felt === v ? 'on' : ''}" data-a="${action}" ${at} data-v="${v}">${l}</button>`;
   return `<div class="felt"><div class="seg-row"><span class="muted small">To your ear, that line was</span><div class="seg">${b('felt', 'Felt')}${b('read', 'Read')}</div></div>${x.felt ? toneTxt(tone) : ''}</div>`;
 }
+// Percentile names, worded so that higher always means more of the named thing.
+const PR_NAME = { hnr: 'clarity', harm: 'richness', wob: 'steadiness', snd: 'sounding', fall: 'end fall', lat: 'quick start', rate: 'pace', f0: 'low pitch', rng: 'pitch range', dyn: 'loudness swing' };
 function toneTxt(t) {
   if (!t) return '<span class="muted small tone">Tagged. Not enough voiced sound in that clip to measure its tone.</span>';
   const u = toneVsUsual(t);
   if (u.learning != null) return `<span class="muted small tone">Tagged. Learning your voice on this mic: ${u.learning} of ${u.need} lines heard.</span>`;
-  const name = { hnr: 'clarity', harm: 'richness', wob: 'steadiness', snd: 'sounding' };
-  return `<span class="muted small tone">Tone <b>${u.index}</b> (50 is your usual) · ${MEASURES.filter(m => u.pr[m.k] != null).map(m => `${name[m.k]} ${u.pr[m.k]}`).join(' · ')}</span>`;
+  const part = g => MEASURES.filter(m => m.g === g && u.pr[m.k] != null).map(m => `${PR_NAME[m.k]} ${u.pr[m.k]}`).join(' · ');
+  return `<span class="muted small tone">Tone <b>${u.index ?? '–'}</b> · Confidence <b>${u.conf ?? '–'}</b> (50 is your usual)<br>Sound: ${part('tone')}<br>Delivery: ${part('conf')}</span>`;
 }
 // Photos are in IndexedDB, so <img data-pid> tags get their address once it has been read.
 function hydratePhotos() { document.querySelectorAll('img[data-pid]:not([src])').forEach(async i => { const u = await loadPhoto(i.dataset.pid); if (u) i.src = u; else i.closest('.ph')?.classList.add('gone'); }); }
@@ -335,7 +337,7 @@ async function listenFor(ei, si) {
       onLevel: v => { for (const b of [$('#mlevel' + ei), $('#mlevelf')]) if (b) b.style.width = Math.round(v * 100) + '%'; } });
     if (S.active?.id !== id || s.said) return;
     if (!clip) return set('miss', { heard: '' });
-    set('checking');
+    set('checking'); s.tries = (s.tries || 0) + 1;
     const heard = await transcribe(clip);
     if (S.active?.id !== id || s.said) return;
     if (!matches(heard, line)) return set('miss', { heard });
@@ -474,7 +476,7 @@ function mantraDone(c) { if (c.curHk != null) c.hk = c.curHk; c.next = nextDue(c
 // The clock never stops: a mantra that isn't heard keeps listening, hands-free, until it is said or skipped.
 async function promptCardio() {
   const c = S.activeCardio; if (!c || ui.cm || listening() || !S.mantra.on || !cLine(c)) return;
-  stopEcho(); ensureAudio(); c.line = cLine(c); c.curHk = hardList(c).length ? nextDue(c).k : null;
+  stopEcho(); ensureAudio(); c.line = cLine(c); c.tries = 0; c.curHk = hardList(c).length ? nextDue(c).k : null;
   ui.cm = { phase: 'opening' };
   if (S.mantra.imgs.length) { c.img = randomPhoto(); await loadPhoto(c.img); }
   paintCframe(); beep(); await new Promise(r => setTimeout(r, 750)); // heard, not just seen; then the mic opens
@@ -491,10 +493,11 @@ async function cardioAttempt(id) {
     if (!live()) return;
     let heard = '';
     if (clip) {
-      set('checking'); heard = await transcribe(clip); if (!live()) return;
+      set('checking'); S.activeCardio.tries = (S.activeCardio.tries || 0) + 1; heard = await transcribe(clip); if (!live()) return;
       if (matches(heard, S.activeCardio.line || cLine(S.activeCardio))) {
         const c = S.activeCardio; c.said++; mantraDone(c); save(); navigator.vibrate?.(60);
-        measureTone(clip, actx, c.line || cLine(c)).then(t => { if (!t || S.activeCardio !== c) return; (c.tones ||= []).push(t); save(); if (ui.view === 'cardio' && !ui.cm) render(); });
+        const tries = c.tries;
+        measureTone(clip, actx, c.line || cLine(c)).then(t => { if (!t || S.activeCardio !== c) return; (c.tones ||= []).push({ ...t, tries }); save(); if (ui.view === 'cardio' && !ui.cm) render(); });
         set('ok');
         const first = S.mantra.echo ? startEcho(clip, () => S.activeCardio?.id !== id || !!S.activeCardio.end) : null;
         await holdThenFade(first, set, () => ui.cm?.phase === 'ok');
@@ -618,15 +621,16 @@ function voiceCard() {
   const fr = feltVsRead(log), v = (m, x) => m.pct ? Math.round(x * 100) + '%' : fmt(Math.round(x * 10) / 10) + ' ' + m.unit;
   const gap = d => { const a = Math.abs(d); return a < 0.3 ? 'no real difference' : `${a < 0.8 ? 'some' : 'a clear'} difference`; };
   const byDay = {};
-  for (const t of log) { const u = toneVsUsual(t, log); if (u.index == null) continue; (byDay[dayKey(t.at)] ||= []).push(u.index); }
-  const pts = Object.entries(byDay).map(([d, a]) => ({ t: new Date(d + 'T12:00').getTime(), v: Math.round(a.reduce((s, x) => s + x, 0) / a.length) }));
+  for (const t of log) { const u = toneVsUsual(t, log); if (u.index == null) continue; (byDay[dayKey(t.at)] ||= []).push(u); }
+  const pts = k => Object.entries(byDay).map(([d, a]) => { const v = a.map(u => u[k]).filter(x => x != null); return v.length ? { t: new Date(d + 'T12:00').getTime(), v: Math.round(v.reduce((s, x) => s + x, 0) / v.length) } : null; }).filter(Boolean);
+  const list = g => { const ms = fr.measures.filter(m => m.g === g); return ms.length ? `<div class="list">${ms.map(m => `<div class="item"><div><b>${m.name}</b><span class="muted small">${gap(m.d)}${Math.abs(m.d) >= 0.3 ? `, felt lines ${(m.d > 0) === m.up ? m.more : m.less}` : ''}</span></div><span class="fr num">felt ${v(m, m.felt)}<br>read ${v(m, m.read)}</span></div>`).join('')}</div>` : ''; };
   return `<section class="card"><h2>Mantra voice</h2>
-    <p class="muted small">Measured on the phone from the sound of each line that passed: ${MEASURES.map(m => `<b>${m.name.toLowerCase()}</b>, ${m.what}`).join('; ')}. Tag lines felt or read while your voice plays back; with a few of each, this shows which measures tell them apart.</p>
+    <p class="muted small">Measured on the phone from each line that passed. <b>Sound</b>: ${MEASURES.filter(m => m.g === 'tone').map(m => `${m.name.toLowerCase()}, ${m.what}`).join('; ')}. <b>Delivery</b>, the cues research ties to sounding sure (they can be performed, so your tag outranks them): ${MEASURES.filter(m => m.g === 'conf').map(m => `${m.name.toLowerCase()}, ${m.what}`).join('; ')}. Tag lines felt or read while your voice plays back; with a few of each, this shows which measures tell them apart. The coach reads all of it.</p>
     <p class="small">${log.length} lines measured · ${fr.felt} felt · ${fr.read} read${fr.untagged ? ` · ${fr.untagged} untagged` : ''}${fr.mic && fr.mic !== 'phone' ? ` · on ${esc(fr.mic)}` : ''}</p>
-    ${fr.measures.length ? `<div class="list">${fr.measures.map(m => `<div class="item"><div><b>${m.name}</b><span class="muted small">${gap(m.d)}${Math.abs(m.d) >= 0.3 ? `, felt lines ${(m.d > 0) === m.up ? m.more : m.less}` : ''}</span></div><span class="fr num">felt ${v(m, m.felt)}<br>read ${v(m, m.read)}</span></div>`).join('')}</div>`
-      : '<p class="muted small">Tag at least 3 lines felt and 3 read on the same mic to compare them.</p>'}
+    ${fr.measures.length ? `<h3 class="sub">Sound</h3>${list('tone')}<h3 class="sub">Delivery</h3>${list('conf')}` : '<p class="muted small">Tag at least 3 lines felt and 3 read on the same mic to compare them.</p>'}
     ${fr.guess ? `<p class="small">From the sound alone it sorts <b>${fr.guess.right} of ${fr.guess.of}</b> tagged lines the way you did. Always guessing your commoner tag would get ${fr.guess.chance}%.</p>` : ''}
-    ${pts.length ? `<p class="muted small">Tone per day, 50 is your usual on that mic.</p>${lineChart(pts, { unit: '', label: 'Mantra tone' })}` : ''}</section>`;
+    ${pts('index').length ? `<p class="muted small">Tone per day, 50 is your usual on that mic.</p>${lineChart(pts('index'), { unit: '', label: 'Mantra tone' })}` : ''}
+    ${pts('conf').length ? `<p class="muted small">Confidence per day, 50 is your usual on that mic.</p>${lineChart(pts('conf'), { unit: '', label: 'Mantra confidence' })}` : ''}</section>`;
 }
 function md(t) {
   return esc(t).split('\n').map(l => l.replace(/^#{1,4}\s+(.*)$/, '<b>$1</b>').replace(/^\s*[-*]\s+/, '• ')).join('<br>')
@@ -973,7 +977,7 @@ const A = {
   liveDismiss(el) { const e = S.active.exercises[el.dataset.ei]; delete e.live; save(); paintLive(e); },
   liveApply(el) {
     const w = S.active, ei = +el.dataset.ei, e = w.exercises[ei], l = e.live; if (!l) return;
-    const put = (x, t, s) => { if (x.w) { s.w = fmt(Math.min(x.w, loadCap(exById(t.exId)))); } if (x.r) { s.t = x.r; s.r = ''; delete s.rl; delete s.rr; } };
+    const put = (x, t, s) => { if (x.w) { s.w = fmt(Math.min(x.w, loadCap(exById(t.exId)))); } if (x.r) { s.t = x.r; s.r = ''; delete s.rl; delete s.rr; } if (x.mantra && !s.said) s.mantra = x.mantra; };
     for (const x of l.sets) { const s = e.sets[x.set - 1]; if (s && !s.done) put(x, e, s); }
     for (const x of l.later) { const t = w.exercises.find((q, i) => i !== ei && norm(q.name) === norm(x.name)); if (t) t.sets.filter(s => !s.done).forEach(s => put(x, t, s)); }
     l.applied = true; (e.coached = e.coached || []).push({ si: l.si, say: String(l.say).slice(0, 200) }); save(); render();

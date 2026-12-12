@@ -3,6 +3,7 @@ import { MUSCLES, MUSCLE_NAME, EQUIPMENT, guessMuscle, guessLoad } from './data.
 import { S, DAY, dayKey, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, targets, exerciseSeries, trainedExercises, latestWeight, capacity, lastPerf, loadCap, plateStock, maxBarLoad, sideGaps } from './store.js';
 import { makeExercise, estMinutes, needMap, increment, trainingFlags } from './engine.js';
 import { nutritionView } from './nutrition.js';
+import { toneLog, toneVsUsual, feltVsRead } from './tone.js';
 
 const API = 'https://openrouter.ai/api/v1';
 const headers = () => ({ 'Content-Type': 'application/json', Authorization: `Bearer ${S.ai.key}`, 'X-Title': 'Hyper' });
@@ -110,6 +111,51 @@ export const foodTxt = (f, at = Date.now()) => {
   const has = +f.kcal > 0 || +f.p > 0, last = f.fasted ? 'nothing eaten yet today' : +f.lastAteAt > 0 ? `last ate ${fmt(Math.max(0, Math.round((at - f.lastAteAt) / 36e5 * 2) / 2))} h before` : '';
   return [has && macros(f), last].filter(Boolean).join('; ');
 };
+// ---------- mantras, as a coach who heard every line would know them ----------
+const dayTxt = t => new Date(t).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+const tagOf = f => f === 'felt' ? 'FELT' : f === 'read' ? 'READ' : 'untagged';
+// One line's reading: the athlete's tag, the app's two scores against their usual, how hard it was to get out.
+function lineTxt(t, felt, tries, log) {
+  const b = [tagOf(felt)], u = t && toneVsUsual(t, log);
+  if (u && u.index != null) b.push(`tone ${u.index}, confidence ${u.conf ?? '?'} (end fall ${u.pr.fall ?? '?'}, quick start ${u.pr.lat ?? '?'}, pace ${u.pr.rate ?? '?'}, low pitch ${u.pr.f0 ?? '?'})`);
+  else if (t) b.push('scores still calibrating');
+  if (tries > 1) b.push(`${tries} tries before the phone heard it`);
+  if (t?.lat != null) b.push(`started ${fmt(Math.round(t.lat * 10) / 10)}s after the cue`);
+  return b.join('; ');
+}
+const setResult = (e, s) => s.done && +s.r > 0 ? `then ${fmt(s.w) || 'BW'}x${s.r} vs target ${s.t || e.repRange.join('-')}${s.rir != null ? ` @RIR ${s.rir}` : ''}` : 'set not finished';
+export function mantraTxt() {
+  if (!S.mantra.on) return '';
+  const now = Date.now(), log = toneLog(), rows = [];
+  const ws = [...S.workouts, S.active].filter(w => w && w.start > now - 28 * DAY);
+  for (const w of ws) {
+    for (const e of w.exercises || []) e.sets.forEach((s, si) => { if (s.said) rows.push({ w, e, s, si, t: s.tone, felt: s.felt, tries: s.tries }); });
+    for (const t of w.cardio?.mantra?.tones || []) rows.push({ w, t, felt: t.felt, tries: t.tries, cardio: true });
+  }
+  if (!rows.length) return '';
+  const said = rows.filter(r => r.cardio || r.s.said !== 'skipped'), n = f => said.filter(r => (r.felt || null) === f).length;
+  const hit = r => !r.cardio && r.s.done && +r.s.r > 0 ? +r.s.r >= (+r.s.t || r.e.repRange[0]) : null;
+  const after = list => { const h = list.map(hit).filter(x => x != null); return h.length ? `${Math.round(100 * h.filter(Boolean).length / h.length)}% of ${h.length} sets reached the rep target` : 'no finished sets'; };
+  const L = [`MANTRAS (last 28 days). Before each set, and at intervals in timed cardio, the athlete says a line out loud and the phone has to hear it. Computed by the app from their voice: TONE is the sound itself (clarity, harmonics, steadiness, how sustained); CONFIDENCE is the delivery cues research ties to sounding sure and committed (pitch falling at the end, a quick start after the cue, pace, lower pitch with range, loudness swing). Both are 0-100 against the athlete's own usual on the same microphone, 50 = usual, and both are an experiment. FELT/READ is the athlete's own ear, tagged while their voice played back, and it outranks both scores. Read this like a coach who heard every line: which lines landed and which were only read, whether the sets after them went differently, and what it says about where their head is today and over the weeks. Let it shape the lines you write next (what they say still follows the athlete's standing instructions), and name what you notice when it matters.`];
+  L.push(`- Said ${said.length}, skipped ${rows.length - said.length}. Tagged: ${n('felt')} felt, ${n('read')} read, ${n(null)} untagged.`);
+  if (n('felt') || n('read')) L.push(`- Sets after FELT lines: ${after(said.filter(r => r.felt === 'felt'))}; after READ lines: ${after(said.filter(r => r.felt === 'read'))}; after untagged: ${after(said.filter(r => !r.felt))}.`);
+  const scored = said.filter(r => r.t).map(r => ({ r, u: toneVsUsual(r.t, log) })).filter(x => x.u.index != null);
+  if (scored.length >= 6) {
+    const split = k => { const has = scored.filter(x => x.u[k] != null); return `at or above usual: ${after(has.filter(x => x.u[k] >= 50).map(x => x.r))}; below: ${after(has.filter(x => x.u[k] < 50).map(x => x.r))}`; };
+    L.push(`- Sets after lines with TONE ${split('index')}. With CONFIDENCE ${split('conf')}.`);
+  }
+  const fr = feltVsRead(log);
+  if (fr.measures.length) L.push(`- How felt lines differ from read ones in sound (${fr.felt} felt vs ${fr.read} read): ${fr.measures.filter(m => Math.abs(m.d) >= 0.3).map(m => `felt ${(m.d > 0) === m.up ? m.more : m.less} on ${m.name.toLowerCase()} (${Math.abs(m.d).toFixed(1)} SD)`).join('; ') || 'no measure differs yet'}${fr.guess ? `. From the sound alone the app sorts ${fr.guess.right} of ${fr.guess.of} tagged lines the way the athlete did (always guessing their commoner tag: ${fr.guess.chance}%)` : ''}.`);
+  const per = ws.map(w => {
+    const xs = scored.filter(x => x.r.w === w); if (!xs.length) return null;
+    const m = k => { const v = xs.map(x => x.u[k]).filter(v => v != null); return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : '?'; };
+    return `${dayTxt(w.start)} ${w.title}: tone ${m('index')}, confidence ${m('conf')}, ${xs.filter(x => x.r.felt === 'felt').length} felt / ${xs.filter(x => x.r.felt === 'read').length} read of ${xs.length}`;
+  }).filter(Boolean);
+  if (per.length) L.push(`- Per session: ${per.join(' | ')}`);
+  L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${(r.s.mantra || r.e.mantra || '').slice(0, 120)}"` : `"${(r.t?.line || r.s?.said || '').slice(0, 120)}" — ${lineTxt(r.t, r.felt, r.tries, log)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
+  return L.join('\n');
+}
+
 export function buildContext(checkin) {
   const p = S.profile, now = Date.now(), u = p.units;
   const vol = muscleVolume(now - 7 * DAY), prev = muscleVolume(now - 14 * DAY, now - 7 * DAY), T = targets(), nm = needMap(checkin || {});
@@ -172,6 +218,7 @@ export function buildContext(checkin) {
   // Food the athlete typed in on Today (the iPhone app can't read the food-tracking app): last 14 days, next to the training log.
   const fl = (S.foodLog || []).filter(x => x.date >= dayKey(now - 13 * DAY)).sort((a, b) => a.date < b.date ? -1 : 1);
   if (fl.length) L.push(`FOOD TYPED IN BY THE ATHLETE (last 14 days; one line per day they entered it; "as of" is when they last updated it, so an early time can be a partial day; days missing were not entered, which is missing data, not fasting): ${fl.map(x => `${x.date.slice(5)}: ${macros(x)}${x.fasted ? ', nothing eaten yet' : ''} as of ${clockAt(x.at)}`).join('; ')}. Read this against the sessions on the same days: low intake, little protein or a long gap since eating before a session that went badly is a likely cause; say so plainly and give one concrete fix.`);
+  const mt = mantraTxt(); if (mt) L.push(mt);
   const lifts28 = lifts().filter(w => w.start > now - 28 * DAY).length;
   L.push(`ADHERENCE: ${lifts28} lifting sessions in the last 28 days; ${lifts().length} logged all-time.`);
   if (S.templates.length) L.push(`SAVED TEMPLATES: ${S.templates.map(t => `${t.name} [${t.exercises.map(e => `${e.sets}x ${exById(e.exId).name}`).join(', ')}]`).join(' | ')}`);
@@ -339,12 +386,22 @@ export async function writePlaybook() {
 
 // Between-sets coaching: one set was just logged; re-aim the rest of the session from it.
 // Deliberately a small prompt (no history dump) so it is fast and cheap enough to use every set.
+// The set-by-set coach's view of the mantras: the line before the set just logged, and this session's lines so far.
+function liveMantra(w, e, s) {
+  if (!S.mantra.on) return [];
+  const log = toneLog(), out = [];
+  if (s.said) out.push(`MANTRA BEFORE THIS SET: ${s.said === 'skipped' ? 'skipped' : `"${(s.tone?.line || s.said).slice(0, 120)}" — ${lineTxt(s.tone, s.felt, s.tries, log)}`}`);
+  const earlier = w.exercises.flatMap(x => x.sets.map((q, k) => ({ x, q, k }))).filter(o => o.q.said && o.q !== s && o.q.done);
+  if (earlier.length) out.push(`EARLIER LINES THIS SESSION (tag; tone/confidence vs usual): ${earlier.slice(-10).map(({ x, q, k }) => { const u = q.tone && toneVsUsual(q.tone, log); return `${x.name} set ${k + 1}: ${q.said === 'skipped' ? 'skipped' : `${tagOf(q.felt)}${u && u.index != null ? ` ${u.index}/${u.conf ?? '?'}` : ''}`}`; }).join('; ')}`);
+  return out;
+}
 export async function liveCoach(w, ei, si) {
   const e = w.exercises[ei], ex = exById(e.exId), s = e.sets[si], u = S.profile.units, p = S.profile, lp = lastPerf(e.exId), cap = loadCap(ex), inc = increment(ex);
   const st = x => `${fmt(x.w) || 'BW'}x${x.r}${sides(x)}${x.rir != null ? `@${x.rir}` : ''}`;
   const row = (x, i) => {
     const todo = x.sets.map((q, k) => ({ q, k })).filter(o => !o.q.done), c = loadCap(exById(x.exId));
-    return `${i + 1}. ${x.name} [Rx ${x.plan ? `${x.plan.n}x${x.plan.w ? x.plan.w + 'x' : ''}${x.plan.lo}-${x.plan.hi}` : `${x.sets.length}x${x.repRange[0]}-${x.repRange[1]}`} @RIR ${x.rir}, rest ${x.restSec}s${isFinite(c) ? `, max load ${fmt(c)}` : ''}] done: ${x.sets.filter(q => q.done).map(st).join(', ') || 'none'}; remaining: ${todo.map(o => `set ${o.k + 1} ${fmt(o.q.w) || '?'}x${o.q.t || x.repRange.join('-')}`).join(', ') || 'none'}`;
+    const line = q => x === e && S.mantra.on ? ` line "${String(q.mantra || x.mantra || S.mantra.text || '').slice(0, 120)}"` : '';
+    return `${i + 1}. ${x.name} [Rx ${x.plan ? `${x.plan.n}x${x.plan.w ? x.plan.w + 'x' : ''}${x.plan.lo}-${x.plan.hi}` : `${x.sets.length}x${x.repRange[0]}-${x.repRange[1]}`} @RIR ${x.rir}, rest ${x.restSec}s${isFinite(c) ? `, max load ${fmt(c)}` : ''}] done: ${x.sets.filter(q => q.done).map(st).join(', ') || 'none'}; remaining: ${todo.map(o => `set ${o.k + 1} ${fmt(o.q.w) || '?'}x${o.q.t || x.repRange.join('-')}${line(o.q)}`).join(', ') || 'none'}`;
   };
   const L = [
     `ATHLETE: hypertrophy, ${p.experience}, units ${u}.${p.notes ? ` BODY NOTES (hard constraints): ${p.notes}` : ''}`,
@@ -356,6 +413,7 @@ export async function liveCoach(w, ei, si) {
     lp && `LAST TIME on ${e.name} (${new Date(lp.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}): ${lp.sets.map(st).join(', ')}`,
     exNote(e.exId) && `ATHLETE'S STANDING NOTE ON THIS LIFT: ${exNote(e.exId)}`,
     e.comment && `ATHLETE NOTE ON THIS LIFT TODAY: ${e.comment}`,
+    ...liveMantra(w, e, s),
     `JUST LOGGED: ${e.name}, set ${si + 1}: ${st(s)}. Target was ${fmt(s.w) || 'BW'} x ${s.t || e.repRange.join('-')} @RIR ${e.rir}. ${inc ? `Smallest load step on this lift: ${inc} ${u}.` : 'Bodyweight lift: the number is added load.'}${isFinite(cap) ? ` It cannot go above ${fmt(cap)} ${u}.` : ''}`,
   ].filter(Boolean);
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 30000);
@@ -363,7 +421,8 @@ export async function liveCoach(w, ei, si) {
   try {
     text = await chat([
       { role: 'system', content: `${rulesTop()}You are the coach inside a hypertrophy app, talking to the athlete in the rest between sets. Read the set they just logged against its target and re-aim the rest of the session. Reps in the tank are the signal: far more reps or more in the tank than targeted means the load is too light, so raise it enough that the next set lands in the rep range at the target RIR (estimate from reps-to-failure, do not creep up by one step when they are 15 reps over); short of the range or grinding means lower it or cut the rep target. Expect about one rep lost per set to fatigue. If the load cannot go up (equipment max, no smaller step), raise reps, slow the lowering or add a pause instead. If the set was on target, say so and change nothing. Only loads that can actually be set: multiples of the load step, never above a max. If this set changes what you expect on later lifts for the same muscles, adjust those too; otherwise leave them alone. ${TONE[S.ai.tone] || TONE.blunt}
-Reply with ONLY this JSON: {"say": string (max 2 short sentences to the athlete, with the numbers), "sets": [{"set": integer (set number of a REMAINING set of this lift), "weight": number|null, "reps": integer}], "later": [{"name": string (exact name of a later lift in this session), "weight": number|null, "reps": integer|null}]}` },
+${S.mantra.on ? 'Before each set the athlete says a line out loud; you see how the last one landed (their own felt/read tag outranks the app\'s scores). If a different line would serve a remaining set better, give it as "mantra" for that set, written the way their standing instructions say; otherwise leave it null. ' : ''}
+Reply with ONLY this JSON: {"say": string (max 2 short sentences to the athlete, with the numbers), "sets": [{"set": integer (set number of a REMAINING set of this lift), "weight": number|null, "reps": integer${S.mantra.on ? ', "mantra": string|null (a new line for that set, or null to keep it)' : ''}}], "later": [{"name": string (exact name of a later lift in this session), "weight": number|null, "reps": integer|null}]}` },
       { role: 'user', content: L.join('\n') },
     ], { json: true, model: S.ai.liveModel || S.ai.model, signal: ctl.signal, kind: 'live', quick: true });
   } catch (err) { throw new Error(err.name === 'AbortError' ? 'The coach took too long.' : err.message); } finally { clearTimeout(t); }
@@ -371,7 +430,7 @@ Reply with ONLY this JSON: {"say": string (max 2 short sentences to the athlete,
   if (!j || !j.say) throw new Error('The coach sent back nothing usable.');
   const num = x => +x > 0 ? +x : null;
   return { src: 'coach', say: String(j.say).slice(0, 360),
-    sets: (Array.isArray(j.sets) ? j.sets : []).map(x => ({ set: Math.round(+x.set), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps) })).filter(x => x.set > 0 && (x.w || x.r)),
+    sets: (Array.isArray(j.sets) ? j.sets : []).map(x => ({ set: Math.round(+x.set), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps), mantra: S.mantra.on && typeof x.mantra === 'string' && x.mantra.trim() ? x.mantra.trim().slice(0, 120) : null })).filter(x => x.set > 0 && (x.w || x.r || x.mantra)),
     later: (Array.isArray(j.later) ? j.later : []).map(x => ({ name: String(x.name || ''), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps) })).filter(x => x.name && (x.w || x.r)) };
 }
 

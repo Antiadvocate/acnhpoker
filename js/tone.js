@@ -1,7 +1,10 @@
 // Tone of a mantra: what the sound itself did, measured from the raw clip (before any noise removal, which would
 // strip the very detail measured here). Nothing is sent anywhere; it runs on the phone in a few milliseconds.
 // The aim: learn whether a line that was felt sounds different from one that was only read. The athlete tags
-// reps felt or read by ear; these numbers are then compared between the two. No model reads them.
+// reps felt or read by ear; these numbers are then compared between the two, and the coach reads them (see ai.js).
+// Two groups: 'tone' is the sound itself (what the athlete listens for, as in chanting with their sangha);
+// 'conf' is the delivery cues research ties to a speaker sounding sure and committed (falling end, quick start,
+// pace, lower pitch with more range, loudness swing). Those cues can be performed, so the athlete's tag outranks them.
 import { S } from './store.js';
 
 // Pitch, clarity and wobble use short frames (32 ms every 10 ms) so a vowel squeezed between consonants still gets
@@ -11,13 +14,19 @@ const LO = Math.floor(SR / 420), HI = Math.ceil(SR / 70), W = P - HI; // pitch s
 const CORE = 0.8;                               // frames this periodic are the held part of a vowel, not its edges
 const TOP_HZ = 4000;                            // harmonics counted up to here: a Bluetooth headset mic keeps this much
 
-// The four measures, as the Progress card names them. up: whether a higher number means more ringing tone.
+// The measures, as the Progress card names them. up: whether a higher number counts toward the group's index.
 export const MEASURES = [
   { k: 'hnr', more: 'clearer', less: 'less clear', name: 'Clarity', unit: 'dB', up: true, what: 'harmonics above breath and noise' },
   { k: 'harm', more: 'richer', less: 'thinner', name: 'Richness', unit: '%', up: true, what: 'harmonics up to 4 kHz that stand out', pct: true },
   { k: 'wob', more: 'steadier', less: 'shakier', name: 'Wobble', unit: '¢', up: false, what: 'pitch unsteadiness around its own line, in cents' },
   { k: 'snd', more: 'more sustained', less: 'more broken up', name: 'Sounding', unit: '%', up: true, what: 'how much of the line was voiced tone, against how much its words allow', pct: true },
-];
+  { k: 'fall', g: 'conf', more: 'falling more at the end', less: 'falling less at the end', name: 'End fall', unit: 'st', up: true, what: 'how far the pitch drops over the last half-second, in semitones (a fall marks commitment, a rise doubt)' },
+  { k: 'lat', g: 'conf', more: 'slower to start', less: 'quicker to start', name: 'Start', unit: 's', up: false, what: 'seconds from "Listening, go" to your first sound' },
+  { k: 'rate', g: 'conf', more: 'faster', less: 'slower', name: 'Pace', unit: 'syl/s', up: true, what: 'syllables per second of speech' },
+  { k: 'f0', g: 'conf', more: 'higher pitched', less: 'lower pitched', name: 'Pitch', unit: 'Hz', up: false, what: 'typical pitch (lower reads as surer)' },
+  { k: 'rng', g: 'conf', more: 'wider in pitch', less: 'narrower in pitch', name: 'Pitch range', unit: 'st', up: true, what: 'spread of pitch across the line, in semitones' },
+  { k: 'dyn', g: 'conf', more: 'more dynamic', less: 'flatter in loudness', name: 'Loudness swing', unit: 'dB', up: true, what: 'difference between the loud and soft moments of the line (overall volume is levelled by the mic, the swing mostly is not)' },
+].map(m => ({ g: 'tone', ...m }));
 
 // ---------- decoding to 16 kHz mono ----------
 const decodeWith = (ctx, ab) => new Promise((res, rej) => { const p = ctx.decodeAudioData(ab, res, rej); p?.then?.(res, rej); });
@@ -122,17 +131,27 @@ export function analyse(x) {
     const c = w.map(f => 1200 * Math.log2(f.f0 / 100)), m = c.reduce((s, v) => s + v, 0) / 5;
     res.push(Math.abs(c[2] - m));
   }
-  return { hnr: r1(hnr), harm: r2(harm), wob: res.length ? r1(median(res)) : null, ring: r2(good.length / span.length), f0: Math.round(f0), dur: r1(span.length * HOP / SR) };
+  // End fall: over the voiced frames of the last 0.6 s, the pitch of their first half against their last quarter, in
+  // semitones (counted in frames, so a final word with a short vowel between consonants still has enough).
+  const tOf = f => f.i / SR, end = tOf(good[good.length - 1]), tail = good.filter(f => tOf(f) >= end - 0.6);
+  const fall = tail.length >= 8 ? r1(12 * Math.log2(median(tail.slice(0, tail.length >> 1).map(f => f.f0)) / median(tail.slice(-Math.max(2, tail.length >> 2)).map(f => f.f0)))) : null;
+  const fs = good.map(f => f.f0).sort((p, q) => p - q), pc = q => fs[Math.min(fs.length - 1, Math.floor(q * fs.length))];
+  const db = span.filter(f => f.rms > thr).map(f => 20 * Math.log10(f.rms)).sort((p, q) => p - q), dq = q => db[Math.min(db.length - 1, Math.floor(q * db.length))];
+  return { hnr: r1(hnr), harm: r2(harm), wob: res.length ? r1(median(res)) : null, ring: r2(good.length / span.length), f0: Math.round(f0), dur: r1(span.length * HOP / SR),
+    fall, rng: r1(12 * Math.log2(pc(0.9) / pc(0.1))), dyn: r1(dq(0.9) - dq(0.1)) };
 }
 
 // Blob from the recorder → measures, stamped with time and microphone. Never throws: a failed measure is just missing.
 export async function measureTone(clip, ctx, line = '') {
   try {
     const t = analyse(await pcm16k(clip.blob, ctx));
-    const exp = voicedShare(line);
-    return t && { ...t, at: Date.now(), mic: micKey(clip.mic), exp, snd: exp ? Math.round(t.ring / exp * 100) / 100 : t.ring };
+    const exp = voicedShare(line), syl = syllables(line);
+    return t && { ...t, at: Date.now(), mic: micKey(clip.mic), exp, snd: exp ? r2(t.ring / exp) : t.ring, line: String(line).slice(0, 160),
+      rate: syl && t.dur ? r1(syl / t.dur) : null, lat: clip.lat != null ? r1(clip.lat / 1000) : null };
   } catch (e) { console.warn('tone', e); return null; }
 }
+// Rough syllable count: groups of vowels per word, a silent final e dropped.
+export const syllables = text => (String(text).toLowerCase().match(/[a-z']+/g) || []).reduce((n, w) => n + Math.max(1, (w.replace(/'/g, '').replace(/(?:[^laeiouy]es|[^laeiouy]e)$/, '').match(/[aeiouy]+/g) || []).length), 0);
 // How much of a line is voiced tone by its letters alone: vowels and m, n, l, r, w… ring; s, t, k, f, sh… hiss.
 // Every line is new, and a line full of s and t has less voiced sound however it is said: tested on 30 coach-style
 // lines read the same way, voiced share tracked this at r 0.88 and dividing by it halved the line-to-line spread.
@@ -154,7 +173,7 @@ export const micKey = label => { const l = String(label || '').trim(); return !l
 export function toneLog() {
   const out = [];
   for (const w of [...S.workouts, S.active].filter(Boolean)) {
-    for (const e of w.exercises || []) for (const s of e.sets || []) if (s.tone) out.push({ ...s.tone, felt: s.felt || null });
+    for (const e of w.exercises || []) for (const s of e.sets || []) if (s.tone) out.push({ ...s.tone, felt: s.felt || null, tries: s.tries || 1 });
     for (const t of w.cardio?.mantra?.tones || []) if (t.hnr != null) out.push(t);
   }
   for (const t of S.activeCardio?.tones || []) if (t.hnr != null) out.push(t);
@@ -173,8 +192,8 @@ export function toneVsUsual(t, log = toneLog()) {
     const below = xs.filter(x => x < v).length + xs.filter(x => x === v).length / 2;
     pr[m.k] = Math.round(100 * (m.up ? below : xs.length - below) / xs.length);
   }
-  const v = Object.values(pr);
-  return { pr, index: v.length ? Math.round(v.reduce((s, x) => s + x, 0) / v.length) : null, n: base.length };
+  const avg = g => { const all = MEASURES.filter(m => m.g === g), v = all.filter(m => pr[m.k] != null).map(m => pr[m.k]); return v.length * 2 >= all.length ? Math.round(v.reduce((s, x) => s + x, 0) / v.length) : null; }; // an index needs half its measures calibrated
+  return { pr, index: avg('tone'), conf: avg('conf'), n: base.length };
 }
 
 // Felt against read: how far apart the two are on each measure, and whether the sound alone can tell them apart.

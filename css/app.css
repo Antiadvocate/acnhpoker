@@ -93,6 +93,7 @@ input.title { background: transparent; font-size: 30px; font-weight: 800; letter
 .mantra .say { font-size: 22px; font-weight: 750; letter-spacing: -.012em; line-height: 1.25; margin: 0; }
 .mantra.miss, .mantra.error { background: var(--card2); box-shadow: inset 0 0 0 1.5px var(--line); }
 .felt { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px; } .felt .tone b { color: var(--text); }
+h3.sub { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 12px 0 2px; }
 .fr { text-align: right; white-space: nowrap; font-size: 14px; line-height: 1.35; }
 .mantra .row { align-items: center; } .link.dim { color: var(--muted); font-weight: 550; margin-left: auto; }
 .meter { height: 6px; border-radius: 4px; background: var(--card2); overflow: hidden; } .meter i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .08s; }

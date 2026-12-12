@@ -45,7 +45,7 @@ js/ai.js                OpenRouter: chat(), the coach's prompt and context, AI b
 js/app.js               all UI: views, sheets, actions, workout and cardio flow, mantra flow, events, SW reload
 js/mantra.js            mantra lines, I/You conversion, mic recording with voice detection, transcription, matching
 js/voice.js             RNNoise clean-up, echo playback (looping <audio>), chime, audio unlock
-js/tone.js              mantra tone: clarity, richness, wobble, sounding from the raw clip; felt-vs-read comparison
+js/tone.js              mantra voice: sound (tone) and delivery (confidence) measures from the raw clip; felt-vs-read
 js/photos.js            mantra pictures in IndexedDB; shuffled deck so none repeats before all are shown
 js/native.js            Capacitor bridges: Apple Health, local notifications, share sheet. No-ops in a browser
 js/nutrition.js         read-only bridge to the owner's separate Nutrition web app (same github.io origin)
@@ -81,9 +81,9 @@ data in a migration; their log is the whole value of the app.
 
 `S.workouts` items: `{ id, title, source ('coach'|'quick'|'template'|'custom'|'cardio'), rationale, start, end,
 checkin (snapshot), planned, exercises: [{ exId, name, repRange, rir, restSec, note, hint, plan, mantra,
-sets: [{ w, r, t, rir, rl, rr, done, said, img, mantra, tone, felt }] }], post: { effort, tags, notes }, deload?, cardio? }`.
-`set.said` is the heard text, or `'skipped'`. `set.tone` is the measured tone of the line that passed and `set.felt`
-the owner's tag (`'felt'`/`'read'`); for cardio the same objects (with `felt` inside) are in `activeCardio.tones`, then
+sets: [{ w, r, t, rir, rl, rr, done, said, img, mantra, tone, felt, tries }] }], post: { effort, tags, notes }, deload?, cardio? }`.
+`set.said` is the heard text, or `'skipped'`. `set.tone` is the measured voice of the line that passed (with the line's
+text), `set.felt` the owner's tag (`'felt'`/`'read'`) and `set.tries` how many checks it took; for cardio the same objects (with `felt` inside) are in `activeCardio.tones`, then
 `cardio.mantra.tones` once logged. Per-side reps `rl`/`rr`: the weaker side becomes `r`.
 
 ## Exercises and muscles
@@ -152,7 +152,11 @@ week / target, hours since hit); the last 10 sessions with prescription vs what 
 and notes, food before each; cardio sessions including post-cardio ratings and mantra counts; strength trends;
 the computed flags (`STALLED`, `AT THE EQUIPMENT'S HEAVIEST LOAD`, `DELOAD SIGNAL` / `DELOAD WEEK IN PROGRESS`);
 left/right gaps; bodyweight, sleep, Apple Health vitals; 14 days of the food log; capacity (real minutes per set,
-completion rate).
+completion rate); mantras (`mantraTxt()`, last 28 days): felt/read counts, how sets went after felt vs read lines and
+after lines above vs below the owner's usual tone/confidence, which measures separate felt from read, per-session
+averages, and the last 24 lines with text, tag, scores, tries, start delay and the set that followed. The prompt there
+asks the coach to read it like a coach who heard every line and let it shape the lines it writes next, with the line
+wording still coming from the standing instructions.
 
 ### Calls
 
@@ -166,8 +170,9 @@ completion rate).
   per-lift and per-set mantras, normalises cardio with `normCardio`).
 - `dayCall(checkin)`: quick lift/cardio/rest answer (kept for the API; the Today screen uses `generateAI`).
 - `liveCoach(w, ei, si)`: set-by-set. Small prompt (instructions, playbook, equipment, check-in, this session,
-  last time on this lift, the set just logged) so it is fast and cheap enough for every set; returns what to say
-  and new targets for the remaining sets and later lifts. Runs on `ai.liveModel` if set.
+  last time on this lift, the set just logged, the mantra before it and this session's earlier lines) so it is fast
+  and cheap enough for every set; returns what to say and new targets for the remaining sets and later lifts, and
+  may give a remaining set a new `mantra` line, which Apply writes onto the set. Runs on `ai.liveModel` if set.
 - `writePlaybook()`: see below. Runs on `ai.bookModel` if set.
 - `readCardioImage()`: reads a treadmill/rower screenshot into a cardio log.
 
@@ -219,13 +224,20 @@ Before each set the owner says a line out loud; the set stays locked until the p
   cents) and sounding (`snd`: voiced share of the line divided by `exp`, the voiced share its letters predict,
   `voicedShare()`). On 30 coach-style lines read the same way, raw voiced share tracked the words at r 0.88 and the
   ratio halved its spread; the other three tracked the words at only r 0.25–0.33 and adjusting them did not help on
-  held-out lines, so they are left raw. Each record carries `mic` (the
+  held-out lines, so they are left raw. A second group, **delivery** (`g: 'conf'`), holds the cues research ties to
+  sounding sure and committed: end fall (semitones over the last 0.6 s of voicing; falling = commitment), start delay
+  (`lat`, from "Listening, go" to first sound, measured by `record()`), pace (syllables/s from the line's text), pitch
+  level (lower = surer), pitch range and loudness swing (overall level is flattened by the mic's auto-gain; the swing
+  mostly survives). Research basis: Jiang & Pell 2017, Brennan & Williams 1995, Goupil et al. 2021 (confidence and
+  commitment); Jürgens 2011 and Anikin & Lima 2018 (authentic vs acted). No study measures belief in self-statements,
+  and these cues can be performed, so the owner's tag outranks them. Each record carries `mic` (the
   input's name, `'phone'` for the built-in), and every comparison stays within one mic. While the echo plays, a
   Felt/Read toggle sits under the lift (or the cardio mantra card); the numbers show only after tagging so they can't
-  steer the ear. `toneVsUsual` ranks a rep 0–100 per measure against the last 80 on that mic (50 = usual; needs 8).
+  steer the ear. `toneVsUsual` ranks a rep 0–100 per measure against the last 80 on that mic (50 = usual; needs 8)
+  and averages each group into a Tone and a Confidence index (shown once half the group's measures are calibrated).
   Progress → Mantra voice compares felt vs read per measure (pooled-SD gap) and, with 5+ of each, a leave-one-out
-  nearest-centroid check of whether the sound alone sorts them the way the owner did. It is an experiment: **the
-  coach does not see tone or tags** until the data shows they mean something; ask the owner before feeding them in.
+  nearest-centroid check of whether the sound alone sorts them the way the owner did. **The coach sees all of it**
+  (the owner asked for this): `mantraTxt()` in `js/ai.js` (see "What the coach sees").
 - **Skips** are logged (`said: 'skipped'`) and the coach sees them. Skipping must leave the mic usable next time.
 - **Timed cardio:** a running clock; the mantra comes up every `cardioGap` seconds or before each hard interval,
   without stopping the clock; a miss keeps listening hands-free until said or skipped.
