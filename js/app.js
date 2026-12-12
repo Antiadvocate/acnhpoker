@@ -311,7 +311,7 @@ function toneTxt(t) {
   if (!t) return '<span class="muted small tone">Tagged. Not enough voiced sound in that clip to measure its tone.</span>';
   const u = toneVsUsual(t);
   if (u.learning != null) return `<span class="muted small tone">Tagged. Learning your voice on this mic: ${u.learning} of ${u.need} lines heard.</span>`;
-  const name = { hnr: 'clarity', harm: 'richness', wob: 'steadiness', ring: 'sounding' };
+  const name = { hnr: 'clarity', harm: 'richness', wob: 'steadiness', snd: 'sounding' };
   return `<span class="muted small tone">Tone <b>${u.index}</b> (50 is your usual) · ${MEASURES.filter(m => u.pr[m.k] != null).map(m => `${name[m.k]} ${u.pr[m.k]}`).join(' · ')}</span>`;
 }
 // Photos are in IndexedDB, so <img data-pid> tags get their address once it has been read.
@@ -340,7 +340,7 @@ async function listenFor(ei, si) {
     if (S.active?.id !== id || s.said) return;
     if (!matches(heard, line)) return set('miss', { heard });
     s.said = heard.slice(0, 120); save(); navigator.vibrate?.(60);
-    measureTone(clip, actx).then(t => { if (!t || S.active?.id !== id) return; s.tone = t; save(); if (!ui.mg) paintMantra(ei); });
+    measureTone(clip, actx, line).then(t => { if (!t || S.active?.id !== id) return; s.tone = t; save(); if (!ui.mg) paintMantra(ei); });
     if (s.img) set('ok'); else toast('Heard it. Go.', 1600);
     const first = S.mantra.echo ? startEcho(clip, () => S.active?.id !== id || s.done || ui.view !== 'workout') : null;
     if (s.img) await holdThenFade(first, set, () => ui.mg?.si === si && ui.mg.ei === ei);
@@ -494,7 +494,7 @@ async function cardioAttempt(id) {
       set('checking'); heard = await transcribe(clip); if (!live()) return;
       if (matches(heard, S.activeCardio.line || cLine(S.activeCardio))) {
         const c = S.activeCardio; c.said++; mantraDone(c); save(); navigator.vibrate?.(60);
-        measureTone(clip, actx).then(t => { if (!t || S.activeCardio !== c) return; (c.tones ||= []).push(t); save(); if (ui.view === 'cardio' && !ui.cm) render(); });
+        measureTone(clip, actx, c.line || cLine(c)).then(t => { if (!t || S.activeCardio !== c) return; (c.tones ||= []).push(t); save(); if (ui.view === 'cardio' && !ui.cm) render(); });
         set('ok');
         const first = S.mantra.echo ? startEcho(clip, () => S.activeCardio?.id !== id || !!S.activeCardio.end) : null;
         await holdThenFade(first, set, () => ui.cm?.phase === 'ok');

@@ -211,10 +211,15 @@ Before each set the owner says a line out loud; the set stays locked until the p
 - **Count:** the mantra box shows how many times a mantra has been said, across sets and cardio.
 - **Tone (felt or read).** The owner wants to learn to tell a line that was felt from one that was only read, by
   ear, the way they listen to mantras in their sangha: the sound and its harmonics, not the words. After a line passes,
-  `measureTone()` (`js/tone.js`) analyses the *raw* clip (not the RNNoise one, which strips harmonics) at 16 kHz:
-  clarity (harmonics-to-noise from autocorrelation, dB), richness (share of harmonics up to 4 kHz standing 8 dB clear
-  of their valleys; 4 kHz because the owner uses Bluetooth headphones, Sony XM6), wobble (median pitch deviation from
-  its own 5-frame smoothed contour, cents) and sounding (voiced share of the line). Each record carries `mic` (the
+  `measureTone()` (`js/tone.js`) analyses the *raw* clip (not the RNNoise one, which strips harmonics) at 16 kHz.
+  Pitch, clarity and wobble use 32 ms frames every 10 ms and only the held core of the vowels (autocorrelation r ≥ 0.8),
+  because the coach writes a new line every set and consonant edges depend on the words: clarity (harmonics-to-noise,
+  dB), richness (share of harmonics up to 4 kHz standing 8 dB clear of their valleys, from 64 ms windows; 4 kHz because
+  the owner uses Bluetooth headphones, Sony XM6), wobble (median pitch deviation from its own 5-frame smoothed contour,
+  cents) and sounding (`snd`: voiced share of the line divided by `exp`, the voiced share its letters predict,
+  `voicedShare()`). On 30 coach-style lines read the same way, raw voiced share tracked the words at r 0.88 and the
+  ratio halved its spread; the other three tracked the words at only r 0.25–0.33 and adjusting them did not help on
+  held-out lines, so they are left raw. Each record carries `mic` (the
   input's name, `'phone'` for the built-in), and every comparison stays within one mic. While the echo plays, a
   Felt/Read toggle sits under the lift (or the cardio mantra card); the numbers show only after tagging so they can't
   steer the ear. `toneVsUsual` ranks a rep 0–100 per measure against the last 80 on that mic (50 = usual; needs 8).

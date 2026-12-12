@@ -4,8 +4,11 @@
 // reps felt or read by ear; these numbers are then compared between the two. No model reads them.
 import { S } from './store.js';
 
-const SR = 16000, N = 1024, HOP = 320;          // 64 ms frames every 20 ms at 16 kHz
-const LO = Math.floor(SR / 420), HI = Math.ceil(SR / 65), W = N - HI; // pitch search 65–420 Hz
+// Pitch, clarity and wobble use short frames (32 ms every 10 ms) so a vowel squeezed between consonants still gets
+// frames of its own; harmonics need a longer window (64 ms) to be told apart, taken around the same moments.
+const SR = 16000, P = 512, HOP = 160, N = 1024;
+const LO = Math.floor(SR / 420), HI = Math.ceil(SR / 70), W = P - HI; // pitch search 70–420 Hz
+const CORE = 0.8;                               // frames this periodic are the held part of a vowel, not its edges
 const TOP_HZ = 4000;                            // harmonics counted up to here: a Bluetooth headset mic keeps this much
 
 // The four measures, as the Progress card names them. up: whether a higher number means more ringing tone.
@@ -13,7 +16,7 @@ export const MEASURES = [
   { k: 'hnr', more: 'clearer', less: 'less clear', name: 'Clarity', unit: 'dB', up: true, what: 'harmonics above breath and noise' },
   { k: 'harm', more: 'richer', less: 'thinner', name: 'Richness', unit: '%', up: true, what: 'harmonics up to 4 kHz that stand out', pct: true },
   { k: 'wob', more: 'steadier', less: 'shakier', name: 'Wobble', unit: '¢', up: false, what: 'pitch unsteadiness around its own line, in cents' },
-  { k: 'ring', more: 'more sustained', less: 'more broken up', name: 'Sounding', unit: '%', up: true, what: 'share of the line that was voiced tone', pct: true },
+  { k: 'snd', more: 'more sustained', less: 'more broken up', name: 'Sounding', unit: '%', up: true, what: 'how much of the line was voiced tone, against how much its words allow', pct: true },
 ];
 
 // ---------- decoding to 16 kHz mono ----------
@@ -86,33 +89,36 @@ const r1 = x => Math.round(x * 10) / 10, r2 = x => Math.round(x * 100) / 100;
 // The measures for one clip of 16 kHz samples, or null when there was too little voiced sound to say anything.
 export function analyse(x) {
   const frames = [];
-  for (let i = 0; i + N <= x.length; i += HOP) {
-    const f = x.subarray(i, i + N); let s = 0; for (let j = 0; j < N; j++) s += f[j] * f[j];
-    frames.push({ i, rms: Math.sqrt(s / N) });
+  for (let i = 0; i + P <= x.length; i += HOP) {
+    const f = x.subarray(i, i + P); let s = 0; for (let j = 0; j < P; j++) s += f[j] * f[j];
+    frames.push({ i, rms: Math.sqrt(s / P) });
   }
   if (frames.length < 8) return null;
   const rs = frames.map(f => f.rms), top = Math.max(...rs), floor = [...rs].sort((a, b) => a - b)[Math.floor(rs.length * 0.1)];
   const thr = Math.max(top * 0.06, floor * 2), loud = rs.map(v => v > thr);
   const a = loud.indexOf(true), b = loud.lastIndexOf(true);
-  if (a < 0 || b - a < 6) return null;
+  if (a < 0 || b - a < 12) return null;
   const span = frames.slice(a, b + 1);
   for (const fr of span) {
     if (fr.rms <= thr) continue;
-    const p = pitch(x.subarray(fr.i, fr.i + N));
+    const p = pitch(x.subarray(fr.i, fr.i + P));
     if (p && p.r >= 0.5) { fr.f0 = p.f0; fr.r = Math.min(0.999, p.r); }
   }
   const voiced = span.filter(f => f.f0);
-  if (voiced.length < 8) return null;
+  if (voiced.length < 16) return null;
   const f0 = median(voiced.map(f => f.f0));
   // drop octave slips before measuring steadiness and harmonics
   for (const f of voiced) if (Math.abs(1200 * Math.log2(f.f0 / f0)) > 900) f.f0 = 0;
   const good = voiced.filter(f => f.f0);
-  const hnr = median(good.map(f => 10 * Math.log10(f.r / (1 - f.r))));
-  const harm = good.reduce((s, f) => s + richness(spectrumDb(x.subarray(f.i, f.i + N)), f.f0), 0) / good.length;
+  // Clarity and richness from the held core of the vowels, so consonant edges (which depend on the words) count less.
+  const core = good.filter(f => f.r >= CORE), use = core.length >= 8 ? core : good;
+  const hnr = median(use.map(f => 10 * Math.log10(f.r / (1 - f.r))));
+  const long = use.filter((_, k) => k % 2 === 0).map(f => ({ f, at: Math.max(0, Math.min(x.length - N, f.i + P / 2 - N / 2)) })).filter(o => o.at + N <= x.length);
+  const harm = long.length ? long.reduce((s, o) => s + richness(spectrumDb(x.subarray(o.at, o.at + N)), o.f.f0), 0) / long.length : 0;
   // wobble: how far each frame's pitch sits from the smooth line through its neighbours (intonation is the line; this is the shake around it)
   const res = [];
   for (let k = 2; k < span.length - 2; k++) {
-    const w = span.slice(k - 2, k + 3); if (!w.every(f => f.f0)) continue;
+    const w = span.slice(k - 2, k + 3); if (!w.every(f => f.f0 && f.r >= CORE)) continue;
     const c = w.map(f => 1200 * Math.log2(f.f0 / 100)), m = c.reduce((s, v) => s + v, 0) / 5;
     res.push(Math.abs(c[2] - m));
   }
@@ -120,11 +126,25 @@ export function analyse(x) {
 }
 
 // Blob from the recorder → measures, stamped with time and microphone. Never throws: a failed measure is just missing.
-export async function measureTone(clip, ctx) {
+export async function measureTone(clip, ctx, line = '') {
   try {
     const t = analyse(await pcm16k(clip.blob, ctx));
-    return t && { ...t, at: Date.now(), mic: micKey(clip.mic) };
+    const exp = voicedShare(line);
+    return t && { ...t, at: Date.now(), mic: micKey(clip.mic), exp, snd: exp ? Math.round(t.ring / exp * 100) / 100 : t.ring };
   } catch (e) { console.warn('tone', e); return null; }
+}
+// How much of a line is voiced tone by its letters alone: vowels and m, n, l, r, w… ring; s, t, k, f, sh… hiss.
+// Every line is new, and a line full of s and t has less voiced sound however it is said: tested on 30 coach-style
+// lines read the same way, voiced share tracked this at r 0.88 and dividing by it halved the line-to-line spread.
+// The other measures, taken from the held core of the vowels, barely track the words (r 0.25-0.33) and are left alone.
+export function voicedShare(text) {
+  let v = 0, all = 0;
+  for (let w of String(text).toLowerCase().match(/[a-z']+/g) || []) {
+    w = w.replace(/'/g, '').replace(/([^aeiou])e$/, w.length > 3 ? '$1' : '$1e'); // silent final e
+    w = w.replace(/^th(?=(e|is|at|ey|em|en|ere|ose|ough|an)$)/, 'D').replace(/sh|ch|th|ph|ck/g, 'S');
+    for (const c of w) { const k = /[aeiouy]/.test(c) ? 2 : /[ptkfshcxqS]/.test(c) ? -1.3 : 1; if (k > 0) v += k; all += Math.abs(k); }
+  }
+  return all ? Math.round(v / all * 100) / 100 : null;
 }
 // Each microphone colours the sound its own way, so every comparison is made within one microphone.
 export const micKey = label => { const l = String(label || '').trim(); return !l || /iphone|built-?in|default|internal|^microphone$/i.test(l) ? 'phone' : l.slice(0, 40); };
