@@ -45,6 +45,7 @@ js/ai.js                OpenRouter: chat(), the coach's prompt and context, AI b
 js/app.js               all UI: views, sheets, actions, workout and cardio flow, mantra flow, events, SW reload
 js/mantra.js            mantra lines, I/You conversion, mic recording with voice detection, transcription, matching
 js/voice.js             RNNoise clean-up, echo playback (looping <audio>), chime, audio unlock
+js/tone.js              mantra tone: clarity, richness, wobble, sounding from the raw clip; felt-vs-read comparison
 js/photos.js            mantra pictures in IndexedDB; shuffled deck so none repeats before all are shown
 js/native.js            Capacitor bridges: Apple Health, local notifications, share sheet. No-ops in a browser
 js/nutrition.js         read-only bridge to the owner's separate Nutrition web app (same github.io origin)
@@ -80,8 +81,10 @@ data in a migration; their log is the whole value of the app.
 
 `S.workouts` items: `{ id, title, source ('coach'|'quick'|'template'|'custom'|'cardio'), rationale, start, end,
 checkin (snapshot), planned, exercises: [{ exId, name, repRange, rir, restSec, note, hint, plan, mantra,
-sets: [{ w, r, t, rir, rl, rr, done, said, img, mantra }] }], post: { effort, tags, notes }, deload?, cardio? }`.
-`set.said` is the heard text, or `'skipped'`. Per-side reps `rl`/`rr`: the weaker side becomes `r`.
+sets: [{ w, r, t, rir, rl, rr, done, said, img, mantra, tone, felt }] }], post: { effort, tags, notes }, deload?, cardio? }`.
+`set.said` is the heard text, or `'skipped'`. `set.tone` is the measured tone of the line that passed and `set.felt`
+the owner's tag (`'felt'`/`'read'`); for cardio the same objects (with `felt` inside) are in `activeCardio.tones`, then
+`cardio.mantra.tones` once logged. Per-side reps `rl`/`rr`: the weaker side becomes `r`.
 
 ## Exercises and muscles
 
@@ -206,6 +209,18 @@ Before each set the owner says a line out loud; the set stays locked until the p
   (`echoPlayer`: an `<audio>` element looping a WAV with the gap baked in, so it keeps playing when the app is in the
   background; `UIBackgroundModes audio` is set in the IPA). A chime plays when a mantra is due.
 - **Count:** the mantra box shows how many times a mantra has been said, across sets and cardio.
+- **Tone (felt or read).** The owner wants to learn to tell a line that was felt from one that was only read, by
+  ear, the way they listen to mantras in their sangha: the sound and its harmonics, not the words. After a line passes,
+  `measureTone()` (`js/tone.js`) analyses the *raw* clip (not the RNNoise one, which strips harmonics) at 16 kHz:
+  clarity (harmonics-to-noise from autocorrelation, dB), richness (share of harmonics up to 4 kHz standing 8 dB clear
+  of their valleys; 4 kHz because the owner uses Bluetooth headphones, Sony XM6), wobble (median pitch deviation from
+  its own 5-frame smoothed contour, cents) and sounding (voiced share of the line). Each record carries `mic` (the
+  input's name, `'phone'` for the built-in), and every comparison stays within one mic. While the echo plays, a
+  Felt/Read toggle sits under the lift (or the cardio mantra card); the numbers show only after tagging so they can't
+  steer the ear. `toneVsUsual` ranks a rep 0–100 per measure against the last 80 on that mic (50 = usual; needs 8).
+  Progress → Mantra voice compares felt vs read per measure (pooled-SD gap) and, with 5+ of each, a leave-one-out
+  nearest-centroid check of whether the sound alone sorts them the way the owner did. It is an experiment: **the
+  coach does not see tone or tags** until the data shows they mean something; ask the owner before feeding them in.
 - **Skips** are logged (`said: 'skipped'`) and the coach sees them. Skipping must leave the mic usable next time.
 - **Timed cardio:** a running clock; the mantra comes up every `cardioGap` seconds or before each hard interval,
   without stopping the clock; a miss keeps listening hands-free until said or skipped.

@@ -80,7 +80,7 @@ export async function record(opts = {}) {
   return r;
 }
 
-// Resolves to { blob, format } once speech has started and then gone quiet, or null if nobody spoke.
+// Resolves to { blob, format, mic } (mic: the input's name, e.g. a headset) once speech has started and then gone quiet, or null if nobody spoke.
 // ctx: an AudioContext already unlocked by a tap. iOS keeps a context made outside a tap suspended, and a
 // suspended one reads silence; without a running one, record a fixed few seconds instead of listening for the end.
 // words: how many words the line has. Speech is never cut before a slow-ish reading of it would end,
@@ -97,7 +97,7 @@ function recordOnce({ onLevel, onReady, ctx: shared, words = 4, quietMs = 1200, 
     const finish = (keep, why) => {
       if (done) return; done = true;
       if (keep && rec?.state === 'recording') {
-        let out = false; const end = () => { if (out) return; out = true; cleanup(); resolve(spoke ? { blob: new Blob(chunks, { type: rec.mimeType }), format: fmtOf(rec.mimeType) } : null); };
+        let out = false; const end = () => { if (out) return; out = true; cleanup(); resolve(spoke ? { blob: new Blob(chunks, { type: rec.mimeType }), format: fmtOf(rec.mimeType), mic: stream?.getAudioTracks()[0]?.label || '' } : null); };
         rec.onstop = end; setTimeout(end, 1500); try { rec.stop(); } catch { end(); }
       } else { try { if (rec?.state === 'recording') { rec.onstop = null; rec.stop(); } } catch { /* already stopped */ } cleanup(); resolve(why || null); }
     };

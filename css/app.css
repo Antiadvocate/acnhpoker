@@ -92,6 +92,8 @@ input.title { background: transparent; font-size: 30px; font-weight: 800; letter
 .mantra { display: flex; flex-direction: column; gap: 8px; padding: 14px 15px; border-radius: 16px; background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); animation: fade .2s; }
 .mantra .say { font-size: 22px; font-weight: 750; letter-spacing: -.012em; line-height: 1.25; margin: 0; }
 .mantra.miss, .mantra.error { background: var(--card2); box-shadow: inset 0 0 0 1.5px var(--line); }
+.felt { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px; } .felt .tone b { color: var(--text); }
+.fr { text-align: right; white-space: nowrap; font-size: 14px; line-height: 1.35; }
 .mantra .row { align-items: center; } .link.dim { color: var(--muted); font-weight: 550; margin-left: auto; }
 .meter { height: 6px; border-radius: 4px; background: var(--card2); overflow: hidden; } .meter i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .08s; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); margin-right: 4px; vertical-align: 1px; animation: blink 1s ease-in-out infinite; } @keyframes blink { 50% { opacity: .25; } }

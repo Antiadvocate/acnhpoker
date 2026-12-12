@@ -7,6 +7,7 @@ import { lineChart, initCharts } from './charts.js';
 import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
 import { mantraFor, voiced, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
 import { cleanClip, echoPlayer, chime, unlockAudio } from './voice.js';
+import { measureTone, toneVsUsual, toneLog, feltVsRead, MEASURES } from './tone.js';
 import { addPhotos, loadPhoto, photoUrl, removePhoto, randomPhoto } from './photos.js';
 import { syncNutrition, importNutritionBackup, nutritionKey, nutritionView, NUTRITION_URL } from './nutrition.js';
 
@@ -298,12 +299,27 @@ function frameHtml() {
     <div class="row">${/miss|error/.test(m.phase) ? btn('mantraGo', 'Again', 'primary') + btn('mantraSkip', 'Skip', 'ghost') : m.phase === 'ok' ? '' : btn('mantraCancel', 'Not yet', 'ghost') + btn('mantraSkip', 'Skip', 'ghost')}</div></div></div>`;
 }
 function paintFrame() { const el = $('#mframe'); if (el) el.innerHTML = frameHtml(); document.body.classList.toggle('lock', !!el?.innerHTML || $('#sheet').classList.contains('on')); }
+// Felt or read: once a line has passed, and while it replays through the set, the athlete tags it by ear.
+// The measured tone shows only after the tag, so the numbers can't steer what the ear says.
+const mantraSlot = (e, ei, si) => needsMantra(e, e.sets[si]) ? mantraBox(e, ei, si) : feltBox(e.sets[si], `data-ei="${ei}" data-si="${si}"`, 'felt');
+function feltBox(x, at, action, tone = x?.tone) {
+  if (!x || !x.said || x.said === 'skipped' || x.done) return '';
+  const b = (v, l) => `<button class="${x.felt === v ? 'on' : ''}" data-a="${action}" ${at} data-v="${v}">${l}</button>`;
+  return `<div class="felt"><div class="seg-row"><span class="muted small">To your ear, that line was</span><div class="seg">${b('felt', 'Felt')}${b('read', 'Read')}</div></div>${x.felt ? toneTxt(tone) : ''}</div>`;
+}
+function toneTxt(t) {
+  if (!t) return '<span class="muted small tone">Tagged. Not enough voiced sound in that clip to measure its tone.</span>';
+  const u = toneVsUsual(t);
+  if (u.learning != null) return `<span class="muted small tone">Tagged. Learning your voice on this mic: ${u.learning} of ${u.need} lines heard.</span>`;
+  const name = { hnr: 'clarity', harm: 'richness', wob: 'steadiness', ring: 'sounding' };
+  return `<span class="muted small tone">Tone <b>${u.index}</b> (50 is your usual) · ${MEASURES.filter(m => u.pr[m.k] != null).map(m => `${name[m.k]} ${u.pr[m.k]}`).join(' · ')}</span>`;
+}
 // Photos are in IndexedDB, so <img data-pid> tags get their address once it has been read.
 function hydratePhotos() { document.querySelectorAll('img[data-pid]:not([src])').forEach(async i => { const u = await loadPhoto(i.dataset.pid); if (u) i.src = u; else i.closest('.ph')?.classList.add('gone'); }); }
 function paintMantra(ei) {
   const e = S.active?.exercises[ei], el = $('#mantra' + ei); if (!e || !el) return;
   const si = e.sets.findIndex(x => !x.done);
-  el.innerHTML = si >= 0 && needsMantra(e, e.sets[si]) ? mantraBox(e, ei, si) : '';
+  el.innerHTML = si >= 0 ? mantraSlot(e, ei, si) : '';
   paintFrame();
 }
 async function listenFor(ei, si) {
@@ -324,6 +340,7 @@ async function listenFor(ei, si) {
     if (S.active?.id !== id || s.said) return;
     if (!matches(heard, line)) return set('miss', { heard });
     s.said = heard.slice(0, 120); save(); navigator.vibrate?.(60);
+    measureTone(clip, actx).then(t => { if (!t || S.active?.id !== id) return; s.tone = t; save(); if (!ui.mg) paintMantra(ei); });
     if (s.img) set('ok'); else toast('Heard it. Go.', 1600);
     const first = S.mantra.echo ? startEcho(clip, () => S.active?.id !== id || s.done || ui.view !== 'workout') : null;
     if (s.img) await holdThenFade(first, set, () => ui.mg?.si === si && ui.mg.ei === ei);
@@ -435,6 +452,7 @@ function vCardio() {
   <div id="segc">${segCard(c)}</div>
   ${m ? `<section class="card"><div class="cnext"><span class="muted small" id="cnext">Next mantra soon</span><div class="meter"><i id="cbar"></i></div></div>
     <p class="say">“${esc(cLine(c))}”</p><span class="muted small">${c.lines?.length ? `Line ${(c.said + c.skipped) % c.lines.length + 1} of ${c.lines.length} from the coach · ` : ''}Said ${c.said}${c.skipped ? ` · skipped ${c.skipped}` : ''}${S.mantra.echo ? ' · your voice replays in between' : ''}</span>
+    ${c.tones?.length ? feltBox({ said: 1, felt: c.tones.at(-1).felt }, '', 'cfelt', c.tones.at(-1)) : ''}
     ${iv ? `<span class="muted small">Comes up ${LEAD} s before each hard interval.</span>` : `<div class="field"><span>Mantra every</span>${chips('mantra.cardioGap', [[30, '0:30'], [45, '0:45'], [60, '1:00'], [90, '1:30'], [120, '2:00']], cGap())}</div>`}
     <button class="btn wide" data-a="cardioNow">Say it now</button></section>` : `<p class="muted small pad">${S.mantra.on ? 'No mantra for this session: set yours under You → Mantra, or build the session with the coach and it writes the lines.' : 'Mantras are off. Turn them on under You → Mantra.'}</p>`}
   <div class="field"><span>Type</span>${chips('activeCardio.kind', [['walk', 'Incline walk'], ['run', 'Run'], ['row', 'Row'], ['other', 'Other']], c.kind)}</div>
@@ -476,6 +494,7 @@ async function cardioAttempt(id) {
       set('checking'); heard = await transcribe(clip); if (!live()) return;
       if (matches(heard, S.activeCardio.line || cLine(S.activeCardio))) {
         const c = S.activeCardio; c.said++; mantraDone(c); save(); navigator.vibrate?.(60);
+        measureTone(clip, actx).then(t => { if (!t || S.activeCardio !== c) return; (c.tones ||= []).push(t); save(); if (ui.view === 'cardio' && !ui.cm) render(); });
         set('ok');
         const first = S.mantra.echo ? startEcho(clip, () => S.activeCardio?.id !== id || !!S.activeCardio.end) : null;
         await holdThenFade(first, set, () => ui.cm?.phase === 'ok');
@@ -539,7 +558,7 @@ function vWorkout() {
     const ex = exById(e.exId), lp = lastPerf(e.exId), allDone = e.sets.every(x => x.done), cur = ei === curEi ? e.sets.findIndex(x => !x.done) : -1;
     return `<section class="card ex ${allDone ? 'fin' : ''}"><div class="head"><div><h3>${esc(e.name)}</h3>${musLine(e.exId)}<span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}</span></div><button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Exercise options">⋯</button></div>
     ${e.note ? `<p class="note">${esc(e.note)}</p>` : ''}${(S.exInfo[e.exId]?.note || '').trim() ? `<p class="note">Your note: ${esc(S.exInfo[e.exId].note)}</p>` : ''}${e.hint ? `<p class="hint">${esc(e.hint)}</p>` : ''}${ex.load === 'bb' ? plateBox(e, ei) : ''}
-    ${S.mantra.on && cur >= 0 ? `<div id="mantra${ei}">${needsMantra(e, e.sets[cur]) ? mantraBox(e, ei, cur) : ''}</div>` : ''}
+    ${S.mantra.on && cur >= 0 ? `<div id="mantra${ei}">${mantraSlot(e, ei, cur)}</div>` : ''}
     <div class="sets"><div class="set hd"><span>Set</span><span>Last</span><span>${ex.load === 'bw' ? '+' + U() : U()}</span><span>Reps</span><span>RIR</span><span></span></div>
     ${e.sets.map((s, si) => {
       const pv = lp?.sets[si];
@@ -586,12 +605,29 @@ function vProgress() {
   <section class="card"><h2>Weekly sets per muscle</h2><p class="muted small">Last 7 days against your target. Secondary work counts half. The tick is the target.</p>
     <div class="bars">${MUSCLES.map(m => { const v = vol[m.id] || 0, t = T[m.id]; return `<div class="bar ${v >= t ? 'hit' : ''}" title="${m.name}: ${fmt(v)} of ${t} sets"><span class="bl">${m.name}</span><div class="bt"><i style="width:${Math.min(100, v / max * 100)}%"></i><u style="left:${t / max * 100}%"></u></div><span class="bv">${fmt(v)}<small>/${t}</small></span></div>`; }).join('')}</div></section>
   <section class="card"><h2>Strength trend</h2>${tr.length ? `<select data-bind="ui.trendEx" data-render="1">${tr.map(t => `<option value="${t.ex.id}" ${t.ex.id === ui.trendEx ? 'selected' : ''}>${esc(t.ex.name)} (${t.n})</option>`).join('')}</select><p class="muted small">Estimated 1-rep max per session, ${U()}. For hypertrophy the line just needs to drift up.</p>${lineChart(series, { unit: U(), label: 'Estimated 1RM' })}` : '<div class="empty small">Log a few sessions and your lifts chart here.</div>'}</section>
+  ${voiceCard()}
   ${sideGaps().length ? `<section class="card"><h2>Left vs right</h2><p class="muted small">Average reps per set on lifts you log per side, last 6 sessions each.</p><div class="list">${sideGaps().map(g => `<div class="item"><div><b>${esc(g.name)}</b><span class="muted small">${g.n} sets</span></div><span>L ${fmt(g.l)} · R ${fmt(g.r)}</span></div>`).join('')}</div></section>` : ''}
   <section class="card"><h2>Bodyweight</h2><div class="inline"><input inputmode="decimal" id="bwIn" placeholder="${latestWeight() ?? 'Today'} ${U()}"><button class="btn" data-a="logWeight">Log</button></div>${lineChart(bw, { unit: U(), label: 'Bodyweight' })}
     <div class="inline" style="margin-top:12px"><input inputmode="decimal" id="slIn" placeholder="Last night's sleep (h)"><button class="btn" data-a="logSleep">Log</button></div></section>
   <button class="btn primary wide" data-a="ask" data-q="Review my last two weeks: volume per muscle vs target, strength trends, adherence, sleep and bodyweight. Tell me the two or three things I should change, with numbers.">Ask the coach what to change</button>`;
 }
 
+// Mantra voice: the measured tone of each line, and whether felt and read lines sound different.
+function voiceCard() {
+  const log = toneLog(); if (!log.length) return '';
+  const fr = feltVsRead(log), v = (m, x) => m.pct ? Math.round(x * 100) + '%' : fmt(Math.round(x * 10) / 10) + ' ' + m.unit;
+  const gap = d => { const a = Math.abs(d); return a < 0.3 ? 'no real difference' : `${a < 0.8 ? 'some' : 'a clear'} difference`; };
+  const byDay = {};
+  for (const t of log) { const u = toneVsUsual(t, log); if (u.index == null) continue; (byDay[dayKey(t.at)] ||= []).push(u.index); }
+  const pts = Object.entries(byDay).map(([d, a]) => ({ t: new Date(d + 'T12:00').getTime(), v: Math.round(a.reduce((s, x) => s + x, 0) / a.length) }));
+  return `<section class="card"><h2>Mantra voice</h2>
+    <p class="muted small">Measured on the phone from the sound of each line that passed: ${MEASURES.map(m => `<b>${m.name.toLowerCase()}</b>, ${m.what}`).join('; ')}. Tag lines felt or read while your voice plays back; with a few of each, this shows which measures tell them apart.</p>
+    <p class="small">${log.length} lines measured · ${fr.felt} felt · ${fr.read} read${fr.untagged ? ` · ${fr.untagged} untagged` : ''}${fr.mic && fr.mic !== 'phone' ? ` · on ${esc(fr.mic)}` : ''}</p>
+    ${fr.measures.length ? `<div class="list">${fr.measures.map(m => `<div class="item"><div><b>${m.name}</b><span class="muted small">${gap(m.d)}${Math.abs(m.d) >= 0.3 ? `, felt lines ${(m.d > 0) === m.up ? m.more : m.less}` : ''}</span></div><span class="fr num">felt ${v(m, m.felt)}<br>read ${v(m, m.read)}</span></div>`).join('')}</div>`
+      : '<p class="muted small">Tag at least 3 lines felt and 3 read on the same mic to compare them.</p>'}
+    ${fr.guess ? `<p class="small">From the sound alone it sorts <b>${fr.guess.right} of ${fr.guess.of}</b> tagged lines the way you did. Always guessing your commoner tag would get ${fr.guess.chance}%.</p>` : ''}
+    ${pts.length ? `<p class="muted small">Tone per day, 50 is your usual on that mic.</p>${lineChart(pts, { unit: '', label: 'Mantra tone' })}` : ''}</section>`;
+}
 function md(t) {
   return esc(t).split('\n').map(l => l.replace(/^#{1,4}\s+(.*)$/, '<b>$1</b>').replace(/^\s*[-*]\s+/, '• ')).join('<br>')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -928,6 +964,8 @@ const A = {
   exAllow(el) { if (S.exInfo[el.dataset.id]) S.exInfo[el.dataset.id].avoid = false; save(); render(); },
   equipDone() { for (const [id, i] of Object.entries(S.equipInfo)) if (!(+i.max > 0) && !(i.note || '').trim()) delete S.equipInfo[id]; save(); closeSheet(); render(); },
   mantraGo(el) { ensureAudio(); listenFor(+el.dataset.ei, +el.dataset.si); },
+  felt(el) { const s = S.active?.exercises[el.dataset.ei]?.sets[el.dataset.si]; if (!s) return; s.felt = s.felt === el.dataset.v ? null : el.dataset.v; save(); paintMantra(+el.dataset.ei); },
+  cfelt(el) { const t = S.activeCardio?.tones?.at(-1); if (!t) return; t.felt = t.felt === el.dataset.v ? null : el.dataset.v; save(); render(); },
   mantraCancel() { cancelListen(); ui.mg = null; S.active?.exercises.forEach((e, i) => paintMantra(i)); paintFrame(); },
   async mantraImgDel(el) { await removePhoto(el.dataset.id); render(); },
   mantraSkip(el) { cancelListen(); document.body.classList.remove('lock'); const s = S.active.exercises[el.dataset.ei].sets[el.dataset.si]; s.said = 'skipped'; ui.mg = null; save(); render(); },
@@ -1027,7 +1065,7 @@ const A = {
     const lv = c.live && S.activeCardio?.id === c.live ? S.activeCardio : null;
     const end = lv ? lv.end : c.date && c.date !== dayKey() ? new Date(c.date + 'T12:00').getTime() : Date.now();
     const had = new Set(S.workouts);
-    addWorkout({ id: uid(), title: c.kind === 'run' ? 'Run' : c.kind === 'row' ? 'Row' : c.kind === 'walk' ? 'Incline walk' : 'Cardio', source: 'cardio', start: lv ? lv.start : end - min * 6e4, end, exercises: [], cardio: { ...(lv && (lv.said || lv.skipped) ? { mantra: { said: lv.said, skipped: lv.skipped } } : {}), ...(lv?.plan ? { plan: { kind: lv.kind, name: lv.plan.name || '', min: lv.plan.min, rx: lv.plan.segs ? segRx(lv.plan.segs) : cRx({ ...lv.plan, min: 0 }), segs: lv.plan.segs?.length || 1, hard: hardList(lv).length }, done: lv.done || progress(lv) } : {}), kind: c.kind, min, dist: +c.dist || 0, incline: +c.incline || 0, speed: +c.speed || 0, hr: +c.hr || 0, cal: +c.cal || 0 } });
+    addWorkout({ id: uid(), title: c.kind === 'run' ? 'Run' : c.kind === 'row' ? 'Row' : c.kind === 'walk' ? 'Incline walk' : 'Cardio', source: 'cardio', start: lv ? lv.start : end - min * 6e4, end, exercises: [], cardio: { ...(lv && (lv.said || lv.skipped) ? { mantra: { said: lv.said, skipped: lv.skipped, ...(lv.tones?.length ? { tones: lv.tones } : {}) } } : {}), ...(lv?.plan ? { plan: { kind: lv.kind, name: lv.plan.name || '', min: lv.plan.min, rx: lv.plan.segs ? segRx(lv.plan.segs) : cRx({ ...lv.plan, min: 0 }), segs: lv.plan.segs?.length || 1, hard: hardList(lv).length }, done: lv.done || progress(lv) } : {}), kind: c.kind, min, dist: +c.dist || 0, incline: +c.incline || 0, speed: +c.speed || 0, hr: +c.hr || 0, cal: +c.cal || 0 } });
     if (lv) S.activeCardio = null;
     save(); closeSheet(); render(); cardioSummary2(S.workouts.find(x => !had.has(x)));
   },
