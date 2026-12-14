@@ -113,7 +113,12 @@ h3.sub { font-size: 13px; font-weight: 700; color: var(--muted); text-transform:
 .mtext .muted { color: rgba(255,255,255,.75); } .mstat { font-weight: 650; font-size: 15px; } .mframe.ok .mstat { color: var(--accent); font-size: 20px; }
 .mtext .meter { background: rgba(255,255,255,.2); } .mtext .btn.ghost { color: #fff; background: rgba(255,255,255,.14); } .mtext .row { gap: 10px; }
 .cclock { display: flex; flex-direction: column; align-items: center; padding: 36px 0 22px; } .cclock b { font-size: 76px; font-weight: 750; letter-spacing: -.03em; line-height: 1; }
-.cnext { display: flex; flex-direction: column; gap: 6px; } .card .say { font-size: 22px; font-weight: 750; margin: 4px 0 0; }
+.cnext { display: flex; flex-direction: column; gap: 6px; } .card .say { font-size: 22px; font-weight: 750; margin: 4px 0 0; line-height: 1.25; }
+.say { overflow-wrap: anywhere; }
+/* long coach text: folded to 3 lines, tap for More / Less */
+.fold { cursor: pointer; -webkit-tap-highlight-color: transparent; } .fold > .ft { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 0; }
+.fold.open > .ft { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.fold.over::after { content: 'More'; display: block; margin-top: 3px; font-size: 13px; font-weight: 650; color: var(--accent); } .fold.open::after { content: 'Less'; }
 .crow { display: flex; flex-direction: column; gap: 2px; padding: 11px 0; border-top: 1px solid var(--line); }
 .segc { gap: 6px; } .segc.hard { box-shadow: inset 0 0 0 2px var(--accent); }
 .segrow { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; } .segrow > div:first-child { display: flex; flex-direction: column; }

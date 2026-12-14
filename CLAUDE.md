@@ -314,6 +314,12 @@ with segments. Treadmill limits in equipment notes are hard ceilings. After card
   clock and the timed mantra (`wuStart`/`wuDone`/`wuSkip`, ended by `tick()` through `wuEnd`); the first logged set closes a running warm-up. Ramp sets
   show as a "Warm up:" line on the lift until its first set is done.
 - Escape all user and model text with `esc()` before putting it in HTML.
+- **Never chop what a model wrote.** Models can't count characters, so a fixed `slice()` cut notes, rationales and
+  mantra lines mid-sentence. `prose(x, max)` in `js/ai.js` keeps text whole and only trims a runaway answer at a
+  sentence end (mantra lines up to `LINE_MAX` 400). Long text is shown with `fold(html, cls)`: three lines with
+  More/Less, open state kept in `ui.open` across re-renders. Mantra lines (`.say`) are never clamped: `fitText()`
+  shrinks the type until a line fits (3 lines in a card, 4 on the picture, floors 15/18 px), then lets it wrap. A
+  MutationObserver re-runs it when elements are added.
 
 ## Service worker and updates
 

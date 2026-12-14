@@ -86,6 +86,15 @@ export function equipmentTxt() {
   const items = EQUIPMENT.filter(e => S.equipment[e.id]).map(e => { const i = S.equipInfo[e.id] || {}, x = [+i.max > 0 && `MAX LOAD ${fmt(i.max)} ${u}`, i.note && String(i.note).trim().slice(0, 300)].filter(Boolean); return x.length ? `${e.name} [${x.join('; ')}]` : e.name; });
   return `${items.join('; ')}. Bar ${S.gear.barWeight} ${u}; plates per side ${st.map(x => `${fmt(x.p)}${isFinite(x.n) ? '×' + x.n : ''}`).join(', ')}${isFinite(mb) ? ` (that is every plate owned: heaviest loadable bar ${fmt(mb)} ${u})` : ''}; dumbbell step ${S.gear.dbStep} ${u}.`;
 }
+// What a model writes for the athlete to read is kept whole: a model can't count characters, so a fixed cut lands
+// mid-sentence and the text stops making sense. Only a runaway answer is trimmed, at the last sentence (else word)
+// that fits. The app shows long text folded with a tap to open it, and shrinks long mantra lines to fit.
+export const prose = (x, max = 2000) => {
+  const t = String(x ?? '').trim(); if (t.length <= max) return t;
+  const cut = t.slice(0, max), end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+  return end > max * 0.5 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '') + '…';
+};
+const LINE_MAX = 400; // a mantra line: long ones are still said in full, the app just shrinks the type
 const standing = () => (S.ai.instructions || '').trim().slice(0, 4000);
 // The athlete's instructions go first and outrank the app's own defaults. Placed at the top as the athlete's own words,
 // not buried in the data, where models treat instruction-like text as data to be wary of.
@@ -155,7 +164,7 @@ export function mantraTxt() {
     return `${dayTxt(w.start)} ${w.title}: tone ${m('index')}, confidence ${m('conf')}, ${xs.filter(x => x.r.felt === 'felt').length} felt / ${xs.filter(x => x.r.felt === 'read').length} read of ${xs.length}`;
   }).filter(Boolean);
   if (per.length) L.push(`- Per session: ${per.join(' | ')}`);
-  L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.wu ? `${r.w.title}, warm-up` : r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${(r.s.mantra || r.e.mantra || '').slice(0, 120)}"` : `"${(r.t?.line || r.s?.said || '').slice(0, 120)}" — ${lineTxt(r.t, r.felt, r.tries, log)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
+  L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.wu ? `${r.w.title}, warm-up` : r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${(r.s.mantra || r.e.mantra || '').slice(0, 400)}"` : `"${(r.t?.line || r.s?.said || '').slice(0, 400)}" — ${lineTxt(r.t, r.felt, r.tries, log)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
   return L.join('\n');
 }
 
@@ -259,19 +268,19 @@ function flatSegs(list, depth = 0) {
 }
 export function normCardio(c) {
   if (!c || typeof c !== 'object') return null;
-  const lines = Array.isArray(c.mantras) ? c.mantras.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 120)).slice(0, 40) : [];
+  const lines = Array.isArray(c.mantras) ? c.mantras.filter(x => typeof x === 'string' && x.trim()).map(x => prose(x, LINE_MAX)).slice(0, 40) : [];
   const segs = flatSegs(c.segments), total = segs.reduce((a, x) => a + x.sec, 0);
-  return { kind: KINDS.includes(c.kind) ? c.kind : 'other', where: String(c.where || '').slice(0, 40), name: String(c.name || '').slice(0, 60),
-    min: segs.length ? Math.max(1, Math.round(total / 6) / 10) : clamp(c.minutes, 5, 180, 30), incline: +c.incline > 0 ? +c.incline : '', speed: +c.speed > 0 ? +c.speed : '', note: String(c.note || '').slice(0, 160),
+  return { kind: KINDS.includes(c.kind) ? c.kind : 'other', where: String(c.where || '').slice(0, 40), name: prose(c.name, 120),
+    min: segs.length ? Math.max(1, Math.round(total / 6) / 10) : clamp(c.minutes, 5, 180, 30), incline: +c.incline > 0 ? +c.incline : '', speed: +c.speed > 0 ? +c.speed : '', note: prose(c.note),
     ...(segs.length > 1 ? { segs } : {}), ...(lines.length ? { mantras: lines } : {}) };
 }
 
 // The general warm-up before the first lift: a few easy minutes on a machine or outside, or drills.
 export function normWarmup(x) {
   if (!x || typeof x !== 'object' || !(x.name || x.note)) return null;
-  const lines = Array.isArray(x.mantras) ? x.mantras.filter(t => typeof t === 'string' && t.trim()).map(t => t.trim().slice(0, 120)).slice(0, 30) : [];
-  return { name: String(x.name || 'Warm-up').slice(0, 60), where: String(x.where || '').slice(0, 40), min: clamp(x.minutes, 1, 20, 5),
-    incline: +x.incline > 0 ? +x.incline : '', speed: +x.speed > 0 ? +x.speed : '', note: String(x.note || '').slice(0, 200), ...(lines.length ? { mantras: lines } : {}) };
+  const lines = Array.isArray(x.mantras) ? x.mantras.filter(t => typeof t === 'string' && t.trim()).map(t => prose(t, LINE_MAX)).slice(0, 30) : [];
+  return { name: prose(x.name || 'Warm-up', 120), where: String(x.where || '').slice(0, 40), min: clamp(x.minutes, 1, 20, 5),
+    incline: +x.incline > 0 ? +x.incline : '', speed: +x.speed > 0 ? +x.speed : '', note: prose(x.note), ...(lines.length ? { mantras: lines } : {}) };
 }
 
 export function systemPrompt(checkin) {
@@ -322,8 +331,8 @@ export function planToWorkout(j, source = 'coach') {
     }
     const reps = Array.isArray(e.reps) ? e.reps : [e.reps || 8, e.reps || 12];
     const lo = clamp(reps[0], 1, 50, 8), hi = Math.max(lo, clamp(reps[1] ?? reps[0], 1, 60, 12));
-    const item = makeExercise(ex.id, clamp(e.sets, 1, 8, 3), [lo, hi], clamp(e.rir, 0, 5, 2), clamp(e.rest_sec, 20, 360, ex.kind === 'c' ? 150 : 75), String(e.note || '').slice(0, 160), +e.weight > 0 ? +e.weight : null);
-    const line = x => typeof x === 'string' && x.trim() ? x.trim().slice(0, 120) : '';
+    const item = makeExercise(ex.id, clamp(e.sets, 1, 8, 3), [lo, hi], clamp(e.rir, 0, 5, 2), clamp(e.rest_sec, 20, 360, ex.kind === 'c' ? 150 : 75), prose(e.note), +e.weight > 0 ? +e.weight : null);
+    const line = x => typeof x === 'string' && x.trim() ? prose(x, LINE_MAX) : '';
     if (line(e.mantra)) item.mantra = line(e.mantra);
     if (Array.isArray(e.set_mantras)) item.sets.forEach((s, i) => { if (line(e.set_mantras[i])) s.mantra = line(e.set_mantras[i]); });
     const ramp = clamp(e.ramp, 0, 4, 0); if (ramp) item.ramp = ramp;
@@ -331,7 +340,7 @@ export function planToWorkout(j, source = 'coach') {
   }
   const cardio = normCardio(j.cardio), warmup = exercises.length ? normWarmup(j.warmup) : null;
   if (!exercises.length && !cardio) throw new Error('The model returned no usable exercises. Try again or pick another model.');
-  return { title: String(j.title || (cardio && !exercises.length ? 'Cardio' : 'Coach session')).slice(0, 60), source, rationale: String(j.rationale || '').slice(0, 400), exercises, ...(warmup ? { warmup } : {}), ...(cardio ? { cardio } : {}), est: estMinutes(exercises) + (warmup ? warmup.min : 0) + (cardio ? cardio.min : 0) };
+  return { title: prose(j.title || (cardio && !exercises.length ? 'Cardio' : 'Coach session'), 120), source, rationale: prose(j.rationale), exercises, ...(warmup ? { warmup } : {}), ...(cardio ? { cardio } : {}), est: estMinutes(exercises) + (warmup ? warmup.min : 0) + (cardio ? cardio.min : 0) };
 }
 
 const DAYS = ['lift', 'cardio', 'both', 'rest'];
@@ -347,7 +356,7 @@ export async function generateAI(checkin, force = false) {
   const j = extractJSON(text);
   if (!j) throw new Error('The model did not return a workout. Try again or pick another model.');
   const day = DAYS.includes(j.day) ? j.day : null;
-  if (day === 'rest' && !force && !(j.exercises || []).length && !j.cardio) return { rest: true, day, source: 'coach', title: String(j.title || 'Rest today').slice(0, 60), rationale: String(j.rationale || '').slice(0, 400), exercises: [] };
+  if (day === 'rest' && !force && !(j.exercises || []).length && !j.cardio) return { rest: true, day, source: 'coach', title: prose(j.title || 'Rest today', 120), rationale: prose(j.rationale), exercises: [] };
   const isDl = p => /\bde-?load|lighter week/i.test(p.title || '') ? { ...p, deload: true } : p;
   const out = isDl({ ...planToWorkout(j), day });
   // Week check: a model can pile sets onto muscles already at target while a recovered big muscle sits far behind.
@@ -383,7 +392,7 @@ export async function dayCall(checkin) {
   const j = extractJSON(text);
   if (!j || !['lift', 'cardio', 'rest'].includes(j.call)) throw new Error('The model did not make a call. Try again or pick another model.');
   const c = j.call === 'cardio' ? normCardio(j.cardio) : null;
-  return { call: j.call, headline: String(j.headline || '').slice(0, 80), why: String(j.why || '').slice(0, 400), focus: j.focus || null, model: S.ai.model,
+  return { call: j.call, headline: prose(j.headline, 160), why: prose(j.why), focus: j.focus || null, model: S.ai.model,
     cardio: c };
 }
 
@@ -405,7 +414,7 @@ export async function writePlaybook() {
 function liveMantra(w, e, s) {
   if (!S.mantra.on) return [];
   const log = toneLog(), out = [];
-  if (s.said) out.push(`MANTRA BEFORE THIS SET: ${s.said === 'skipped' ? 'skipped' : `"${(s.tone?.line || s.said).slice(0, 120)}" — ${lineTxt(s.tone, s.felt, s.tries, log)}`}`);
+  if (s.said) out.push(`MANTRA BEFORE THIS SET: ${s.said === 'skipped' ? 'skipped' : `"${(s.tone?.line || s.said).slice(0, 400)}" — ${lineTxt(s.tone, s.felt, s.tries, log)}`}`);
   const earlier = w.exercises.flatMap(x => x.sets.map((q, k) => ({ x, q, k }))).filter(o => o.q.said && o.q !== s && o.q.done);
   if (earlier.length) out.push(`EARLIER LINES THIS SESSION (tag; tone/confidence vs usual): ${earlier.slice(-10).map(({ x, q, k }) => { const u = q.tone && toneVsUsual(q.tone, log); return `${x.name} set ${k + 1}: ${q.said === 'skipped' ? 'skipped' : `${tagOf(q.felt)}${u && u.index != null ? ` ${u.index}/${u.conf ?? '?'}` : ''}`}`; }).join('; ')}`);
   return out;
@@ -415,7 +424,7 @@ export async function liveCoach(w, ei, si) {
   const st = x => `${fmt(x.w) || 'BW'}x${x.r}${sides(x)}${x.rir != null ? `@${x.rir}` : ''}`;
   const row = (x, i) => {
     const todo = x.sets.map((q, k) => ({ q, k })).filter(o => !o.q.done), c = loadCap(exById(x.exId));
-    const line = q => x === e && S.mantra.on ? ` line "${String(q.mantra || x.mantra || S.mantra.text || '').slice(0, 120)}"` : '';
+    const line = q => x === e && S.mantra.on ? ` line "${String(q.mantra || x.mantra || S.mantra.text || '').slice(0, 400)}"` : '';
     return `${i + 1}. ${x.name} [Rx ${x.plan ? `${x.plan.n}x${x.plan.w ? x.plan.w + 'x' : ''}${x.plan.lo}-${x.plan.hi}` : `${x.sets.length}x${x.repRange[0]}-${x.repRange[1]}`} @RIR ${x.rir}, rest ${x.restSec}s${isFinite(c) ? `, max load ${fmt(c)}` : ''}] done: ${x.sets.filter(q => q.done).map(st).join(', ') || 'none'}; remaining: ${todo.map(o => `set ${o.k + 1} ${fmt(o.q.w) || '?'}x${o.q.t || x.repRange.join('-')}${line(o.q)}`).join(', ') || 'none'}`;
   };
   const L = [
@@ -444,8 +453,8 @@ Reply with ONLY this JSON: {"say": string (max 2 short sentences to the athlete,
   const j = extractJSON(text);
   if (!j || !j.say) throw new Error('The coach sent back nothing usable.');
   const num = x => +x > 0 ? +x : null;
-  return { src: 'coach', say: String(j.say).slice(0, 360),
-    sets: (Array.isArray(j.sets) ? j.sets : []).map(x => ({ set: Math.round(+x.set), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps), mantra: S.mantra.on && typeof x.mantra === 'string' && x.mantra.trim() ? x.mantra.trim().slice(0, 120) : null })).filter(x => x.set > 0 && (x.w || x.r || x.mantra)),
+  return { src: 'coach', say: prose(j.say),
+    sets: (Array.isArray(j.sets) ? j.sets : []).map(x => ({ set: Math.round(+x.set), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps), mantra: S.mantra.on && typeof x.mantra === 'string' && x.mantra.trim() ? prose(x.mantra, LINE_MAX) : null })).filter(x => x.set > 0 && (x.w || x.r || x.mantra)),
     later: (Array.isArray(j.later) ? j.later : []).map(x => ({ name: String(x.name || ''), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps) })).filter(x => x.name && (x.w || x.r)) };
 }
 

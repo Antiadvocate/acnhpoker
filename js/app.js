@@ -166,13 +166,37 @@ function musPop(id, m) {
     <div class="row"><button class="btn primary" data-a="musSave">Save</button>${fixed ? '<button class="btn" data-a="musReset">Undo my correction</button>' : ''}<button class="btn ghost" data-a="musClose">Cancel</button></div></div>`;
   el.classList.add('on');
 }
+// ---------- long text a model wrote, and mantra lines that must fit ----------
+// Shown whole, folded to 3 lines until tapped (More / Less); fitText() marks the ones that actually overflow. The
+// open state survives re-renders, keyed by the text. html must already be escaped.
+const hashTxt = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = (h * 33 ^ t.charCodeAt(i)) >>> 0; return h.toString(36); };
+const fold = (html, cls = '') => { if (!html) return ''; const k = hashTxt(html); return `<div class="fold${ui.open?.has(k) ? ' open over' : ''}" data-a="unfold" data-k="${k}"><p class="ft ${cls}">${html}</p></div>`; };
+// A mantra line never gets cut: the type shrinks until the line fits in a few lines (4 on the full-screen picture,
+// 3 in a card), down to a floor; past that it wraps onto more lines rather than lose words.
+function fitText() {
+  for (const el of document.querySelectorAll('.say')) {
+    const w = el.clientWidth; if (!w) continue; // hidden: fit it once it shows
+    const key = `${w}|${el.textContent}`; if (el.dataset.fit === key) continue;
+    const big = !!el.closest('.mtext'), lines = big ? 4 : 3, min = big ? 18 : 15;
+    el.style.fontSize = '';
+    let size = parseFloat(getComputedStyle(el).fontSize);
+    while (size > min && el.scrollHeight > parseFloat(getComputedStyle(el).lineHeight) * lines + 2) { size -= 1; el.style.fontSize = size + 'px'; }
+    el.dataset.fit = key;
+  }
+  for (const el of document.querySelectorAll('.fold:not(.open)')) { const t = el.firstElementChild; if (t?.clientWidth) el.classList.toggle('over', t.scrollHeight > t.clientHeight + 2); }
+}
+// Re-fit whenever elements are added (renders, paints, sheets) and when the screen turns; clock ticks only swap text.
+let fitQ = 0;
+const fitSoon = () => { if (!fitQ) fitQ = requestAnimationFrame(() => { fitQ = 0; fitText(); }); };
+new MutationObserver(ms => { if (ms.some(m => [...m.addedNodes].some(n => n.nodeType === 1))) fitSoon(); }).observe(document.body, { childList: true, subtree: true });
+addEventListener('resize', fitSoon);
 const musRefresh = id => document.querySelectorAll(`.mus[data-id="${CSS.escape(id)}"]`).forEach(b => { b.innerHTML = musText(id); });
 function planRows(exs) {
-  return `<ol class="plan">${exs.map(e => `<li><div><b>${esc(e.name)}</b>${musLine(e.exId)}<span class="muted small">${e.ramp ? `${e.ramp} ramp + ` : ''}${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}${e.sets[0]?.w ? ` · ${e.sets[0].w} ${U()}` : ''}</span>${e.note ? `<span class="note">${esc(e.note)}</span>` : ''}</div></li>`).join('')}</ol>`;
+  return `<ol class="plan">${exs.map(e => `<li><div><b>${esc(e.name)}</b>${musLine(e.exId)}<span class="muted small">${e.ramp ? `${e.ramp} ramp + ` : ''}${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}${e.sets[0]?.w ? ` · ${e.sets[0].w} ${U()}` : ''}</span>${e.note ? fold(esc(e.note), 'note') : ''}</div></li>`).join('')}</ol>`;
 }
 
 const wuWhat = k => [k.where, `${k.min} min`, k.incline && `${k.incline}% incline`, k.speed && `${k.speed} mph`].filter(Boolean).join(' · ');
-const warmRow = k => `<div class="crow"><b>First: ${esc(k.name)}</b><span class="muted small">${esc(wuWhat(k))}${k.note ? ' · ' + esc(k.note) : ''}${k.mantras?.length ? ` · ${k.mantras.length} mantra lines` : ''}</span></div>`;
+const warmRow = k => `<div class="crow"><b>First: ${esc(k.name)}</b>${fold(`${esc(wuWhat(k))}${k.note ? ' · ' + esc(k.note) : ''}${k.mantras?.length ? ` · ${k.mantras.length} mantra lines` : ''}`, 'muted small')}</div>`;
 const planMin = p => (p.exercises.length ? estMinutes(p.exercises) : 0) + (p.exercises.length && p.warmup ? p.warmup.min : 0) + (p.cardio?.min || 0);
 // Food typed in on Today: kept per day (the latest numbers win) so the coach can read eating against training.
 const LAST_ATE = [[0, 'Just now'], [1, '1 h ago'], [2, '2 h'], [3, '3 h'], [4, '4 h+'], ['fasted', 'Not yet today']];
@@ -217,8 +241,8 @@ function vToday() {
       <label class="field"><span>Anything the coach should know today?</span><textarea rows="2" data-bind="today.note" placeholder="Short on time, elbow is cranky, want legs, keep it to the multi-gym…">${esc(c.note || '')}</textarea></label>
     </div>` : ''}
   </section>
-  ${d?.rest ? `<section class="card draft" id="draft"><div class="eyebrow">Coach · rest day</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}
-    <div class="row"><button class="btn" data-a="buildAI" data-force="1" ${ui.building ? 'disabled' : ''}>Train anyway</button><button class="btn" data-a="draftDrop">Got it</button></div></section>` : d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${planMin(d)} min${d.exercises.length ? ` · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${d.exercises.length && d.warmup ? warmRow(d.warmup) : ''}${d.exercises.length ? planRows(d.exercises) : ''}${d.cardio ? cardioRow(d.cardio).replace('Then: ', d.exercises.length ? 'Then: ' : '') : ''}
+  ${d?.rest ? `<section class="card draft" id="draft"><div class="eyebrow">Coach · rest day</div><h2>${esc(d.title)}</h2>${d.rationale ? `${fold(esc(d.rationale), 'muted')}` : ''}
+    <div class="row"><button class="btn" data-a="buildAI" data-force="1" ${ui.building ? 'disabled' : ''}>Train anyway</button><button class="btn" data-a="draftDrop">Got it</button></div></section>` : d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${planMin(d)} min${d.exercises.length ? ` · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(d.title)}</h2>${d.rationale ? `${fold(esc(d.rationale), 'muted')}` : ''}${d.exercises.length && d.warmup ? warmRow(d.warmup) : ''}${d.exercises.length ? planRows(d.exercises) : ''}${d.cardio ? cardioRow(d.cardio).replace('Then: ', d.exercises.length ? 'Then: ' : '') : ''}
     <button class="btn primary big" data-a="startDraft">${d.exercises.length ? 'Start workout' : 'Start cardio'}</button><div class="row">${d.exercises.length ? '<button class="btn" data-a="draftTpl">Save as template</button>' : ''}<button class="btn" data-a="draftDrop">Discard</button></div></section>` : ''}
   ${backupDue ? `<section class="card"><h2>Back up your log</h2><p class="muted small">${S.workouts.length} sessions live only in this browser${S.lastBackup ? `, last saved ${dateLabel(S.lastBackup)}` : ' and have never been saved out'}. Clearing site data or a phone restore would take them.</p><div class="row"><button class="btn primary" data-a="exportData">Save a backup file</button><button class="btn" data-a="backupLater">Later</button></div></section>` : ''}
   ${nutritionCard()}
@@ -236,7 +260,7 @@ function vToday() {
 const callRx = k => [k.where, `${k.min} min`, k.incline && `incline ${k.incline}%`, k.speed && `${k.speed} mph`].filter(Boolean).join(' · ');
 function callBox(k) {
   if (!k) return '';
-  return `<div class="live"><div class="eyebrow acc">Coach's call</div><b>${esc(k.headline || ({ lift: 'Lift', cardio: 'Cardio', rest: 'Rest' })[k.call])}</b><p>${esc(k.why)}</p>
+  return `<div class="live"><div class="eyebrow acc">Coach's call</div><b>${esc(k.headline || ({ lift: 'Lift', cardio: 'Cardio', rest: 'Rest' })[k.call])}</b>${fold(esc(k.why))}
   ${k.cardio ? `<span class="muted small">${esc(callRx(k.cardio))}${k.cardio.note ? ' · ' + esc(k.cardio.note) : ''}</span>` : ''}
   <div class="row">${k.call === 'lift' ? '<button class="btn primary sm" data-a="callBuild">Build that session</button>' : k.call === 'cardio' && k.cardio ? '<button class="btn primary sm" data-a="callStart">Start it</button><button class="btn sm" data-a="callCardio">Log it</button>' : ''}<button class="btn ghost sm" data-a="callDrop">Clear</button></div></div>`;
 }
@@ -249,7 +273,7 @@ function liveBox(e, ei) {
   if (l.loading) return `<div class="live"><span class="muted small"><span class="spin"></span> Coach is reading set ${l.si + 1}…</span></div>`;
   const what = x => [[x.w ? `${fmt(x.w)} ${U()}` : '', x.r ? `${x.r} reps` : ''].filter(Boolean).join(' × '), x.mantra ? `new line “${x.mantra}”` : ''].filter(Boolean).join(', ');
   const ch = [...l.sets.map(x => `Set ${x.set}: ${what(x)}`), ...l.later.map(x => `${x.name}: ${what(x)}`)];
-  return `<div class="live"><div class="eyebrow">${l.src === 'coach' ? 'Coach' : 'App math'} · after set ${l.si + 1}</div><p>${esc(l.say)}</p>${ch.length ? `<span class="muted small">${ch.map(esc).join(' · ')}</span>` : ''}
+  return `<div class="live"><div class="eyebrow">${l.src === 'coach' ? 'Coach' : 'App math'} · after set ${l.si + 1}</div>${fold(esc(l.say))}${ch.length ? `<span class="muted small">${ch.map(esc).join(' · ')}</span>` : ''}
   <div class="row">${l.applied ? '<span class="tag on">Applied</span>' : ch.length ? `<button class="btn primary sm" data-a="liveApply" data-ei="${ei}">Apply</button>` : ''}<button class="btn ghost sm" data-a="liveDismiss" data-ei="${ei}">Dismiss</button></div></div>`;
 }
 function paintLive(e) { const ei = S.active ? S.active.exercises.indexOf(e) : -1, el = $('#live' + ei); if (el) el.innerHTML = liveBox(e, ei); }
@@ -359,7 +383,7 @@ async function listenFor(ei, si) {
     const heard = await transcribe(clip);
     if (S.active?.id !== id || s.said) return;
     if (!matches(heard, line)) return set('miss', { heard });
-    s.said = heard.slice(0, 120); save(); navigator.vibrate?.(60);
+    s.said = heard.slice(0, 400); save(); navigator.vibrate?.(60);
     measureTone(clip, actx, line).then(t => { if (!t || S.active?.id !== id) return; s.tone = t; save(); if (!ui.mg) paintMantra(ei); });
     if (s.img) set('ok'); else toast('Heard it. Go.', 1600);
     const first = S.mantra.echo ? startEcho(clip, () => S.active?.id !== id || s.done || ui.view !== 'workout') : null;
@@ -462,7 +486,7 @@ function startPlan(p) {
   if (S.active && p.cardio) { S.nextCardio = { ...p.cardio, title: p.title }; save(); }
 }
 const cardioSummary = k => [k.name, cRx(k.segs ? { where: k.where, min: k.min } : k), k.segs && `${k.segs.filter(x => x.hard).length} hard intervals`].filter(Boolean).join(' · ');
-const cardioRow = k => `<div class="crow"><b>Then: ${CKIND[k.kind]}</b><span class="muted small">${esc(cardioSummary(k))}${k.note ? ' · ' + esc(k.note) : ''}${k.mantras?.length ? ` · ${k.mantras.length} mantra lines` : ''}</span></div>`;
+const cardioRow = k => `<div class="crow"><b>Then: ${CKIND[k.kind]}</b>${fold(`${esc(cardioSummary(k))}${k.note ? ' · ' + esc(k.note) : ''}${k.mantras?.length ? ` · ${k.mantras.length} mantra lines` : ''}`, 'muted small')}</div>`;
 
 function segCard(c) {
   const sa = segAt(c, cElapsed(c)); if (!sa) return '';
@@ -485,7 +509,7 @@ function tmBox(c) {
 function vCardio() {
   const c = S.activeCardio, m = S.mantra.on && cLine(c), t = c.plan;
   return `<header class="wtop"><button class="link" data-a="cardioBack">‹ Back</button><div class="wmeta"><span class="muted small">${esc(t?.name || CKIND[c.kind])}</span></div><button class="btn primary sm" data-a="cardioFinish">Finish</button></header>
-  <div class="cclock"><b id="cel" class="num">${clock(cElapsed(c))}</b><span class="muted small">${t ? `of ${clock(t.min * 60)}${t.segs ? '' : ` · ${esc(cRx({ ...t, min: 0 }) || CKIND[c.kind])}`}` : `${CKIND[c.kind]} · in progress`}</span>${t?.note ? `<span class="muted small">${esc(t.note)}</span>` : ''}</div>
+  <div class="cclock"><b id="cel" class="num">${clock(cElapsed(c))}</b><span class="muted small">${t ? `of ${clock(t.min * 60)}${t.segs ? '' : ` · ${esc(cRx({ ...t, min: 0 }) || CKIND[c.kind])}`}` : `${CKIND[c.kind]} · in progress`}</span>${t?.note ? fold(esc(t.note), 'muted small') : ''}</div>
   <div id="segc">${segCard(c)}</div>
   ${m ? `<section class="card">${tmBox(c)}</section>` : `<p class="muted small pad">${S.mantra.on ? 'No mantra for this session: set yours under You → Mantra, or build the session with the coach and it writes the lines.' : 'Mantras are off. Turn them on under You → Mantra.'}</p>`}
   <div class="field"><span>Type</span>${chips('activeCardio.kind', [['walk', 'Incline walk'], ['run', 'Run'], ['row', 'Row'], ['other', 'Other']], c.kind)}</div>
@@ -597,7 +621,7 @@ function wuCard(w) {
   }
   const run = wuRunning(k), m = S.mantra.on && run && k.tm;
   return `<section class="card wu"><div class="eyebrow acc">Warm-up first</div><div class="segrow"><div><b class="segbig">${esc(k.name)}</b><span class="segwhat">${esc(wuWhat(k))}</span></div>${run ? `<div class="segleft"><b id="wuleft" class="num">${clock(Math.max(0, (k.end - Date.now()) / 1000))}</b><span class="muted small">left</span></div>` : ''}</div>
-  ${k.note ? `<p class="note">${esc(k.note)}</p>` : ''}${!run && S.mantra.on ? `<p class="muted small">${k.mantras?.length ? `${k.mantras.length} mantra line${k.mantras.length > 1 ? 's' : ''} from the coach` : 'Your mantra'}, one every ${clock(cGap())} once it starts.</p>` : ''}
+  ${k.note ? fold(esc(k.note), 'note') : ''}${!run && S.mantra.on ? `<p class="muted small">${k.mantras?.length ? `${k.mantras.length} mantra line${k.mantras.length > 1 ? 's' : ''} from the coach` : 'Your mantra'}, one every ${clock(cGap())} once it starts.</p>` : ''}
   ${m ? tmBox(k.tm) : ''}<div class="row">${run ? '<button class="btn primary sm" data-a="wuDone">Done</button>' : `<button class="btn primary sm" data-a="wuStart">Start ${k.min} min</button>`}<button class="btn sm" data-a="wuSkip">Skip</button></div></section>`;
 }
 function paintWu() { const el = $('#wu'); if (el && S.active) el.innerHTML = wuCard(S.active); }
@@ -623,13 +647,13 @@ function vWorkout() {
   return `<header class="wtop"><button class="link" data-a="minimize">‹ Back</button><div class="wmeta"><b id="elapsed" class="num">${clock((Date.now() - w.start) / 1000)}</b><span class="muted small">${done}/${total} sets</span></div><button class="btn primary sm" data-a="finish">Finish</button></header>
   <div class="progress"><i style="width:${total ? done / total * 100 : 0}%"></i></div>
   <input class="title" data-bind="active.title" value="${esc(w.title)}" aria-label="Workout name">
-  ${w.rationale ? `<p class="muted small pad">${esc(w.rationale)}</p>` : ''}
+  ${w.rationale ? `<div class="pad">${fold(esc(w.rationale), 'muted small')}</div>` : ''}
   <div id="wu">${wuCard(w)}</div>
   <div class="seg-row"><span class="muted small">Set-by-set coach${S.ai.key ? '' : ' (app math)'}</span><div class="seg">${[['off', 'Off'], ['button', 'On tap'], ['auto', 'Auto']].map(([v, l]) => `<button class="${S.ai.live === v ? 'on' : ''}" data-a="set" data-path="ai.live" data-val="${v}">${l}</button>`).join('')}</div></div>
   ${w.exercises.map((e, ei) => {
     const ex = exById(e.exId), lp = lastPerf(e.exId), allDone = e.sets.every(x => x.done), cur = ei === curEi ? e.sets.findIndex(x => !x.done) : -1;
     return `<section class="card ex ${allDone ? 'fin' : ''}"><div class="head"><div><h3>${esc(e.name)}</h3>${musLine(e.exId)}<span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}</span></div><button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Exercise options">⋯</button></div>
-    ${e.note ? `<p class="note">${esc(e.note)}</p>` : ''}${(S.exInfo[e.exId]?.note || '').trim() ? `<p class="note">Your note: ${esc(S.exInfo[e.exId].note)}</p>` : ''}${e.hint ? `<p class="hint">${esc(e.hint)}</p>` : ''}${rampLine(e, ex)}${ex.load === 'bb' ? plateBox(e, ei) : ''}
+    ${e.note ? fold(esc(e.note), 'note') : ''}${(S.exInfo[e.exId]?.note || '').trim() ? `<p class="note">Your note: ${esc(S.exInfo[e.exId].note)}</p>` : ''}${e.hint ? `<p class="hint">${esc(e.hint)}</p>` : ''}${rampLine(e, ex)}${ex.load === 'bb' ? plateBox(e, ei) : ''}
     ${S.mantra.on && cur >= 0 ? `<div id="mantra${ei}">${mantraSlot(e, ei, cur)}</div>` : ''}
     <div class="sets"><div class="set hd"><span>Set</span><span>Last</span><span>${ex.load === 'bw' ? '+' + U() : U()}</span><span>Reps</span><span>RIR</span><span></span></div>
     ${e.sets.map((s, si) => {
@@ -911,7 +935,7 @@ function historySheet(id) {
 
 function planSheet() {
   const p = ui.plan;
-  openSheet(`<div class="eyebrow">~${planMin(p)} min${p.exercises.length ? ` · ${p.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(p.title)}</h2>${p.rationale ? `<p class="muted">${esc(p.rationale)}</p>` : ''}${p.exercises.length && p.warmup ? warmRow(p.warmup) : ''}${p.exercises.length ? planRows(p.exercises) : ''}${p.cardio ? cardioRow(p.cardio).replace('Then: ', p.exercises.length ? 'Then: ' : '') : ''}
+  openSheet(`<div class="eyebrow">~${planMin(p)} min${p.exercises.length ? ` · ${p.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(p.title)}</h2>${p.rationale ? `${fold(esc(p.rationale), 'muted')}` : ''}${p.exercises.length && p.warmup ? warmRow(p.warmup) : ''}${p.exercises.length ? planRows(p.exercises) : ''}${p.cardio ? cardioRow(p.cardio).replace('Then: ', p.exercises.length ? 'Then: ' : '') : ''}
   <button class="btn primary big" data-a="planStart">${p.exercises.length ? 'Start workout' : 'Start cardio'}</button><div class="row"><button class="btn ghost" data-a="planTpl">Save as template</button>${p.tplId ? `<button class="btn ghost" data-a="tplEdit" data-id="${p.tplId}">Edit</button><button class="btn ghost danger" data-a="tplDel" data-id="${p.tplId}">Delete</button>` : ''}</div>`);
 }
 
@@ -1001,6 +1025,7 @@ const A = {
   step(el) { const p = el.dataset.path, lim = p.endsWith('sleep') ? [0, 14] : [15, 180]; setPath(p, Math.max(lim[0], Math.min(lim[1], (+getPath(p) || 0) + +el.dataset.d))); if (p.endsWith('sleep')) setSleep(dayKey(), S.today.sleep); save(); render(); },
   sore(el) { const c = checkin(), m = el.dataset.m; c.sore = c.sore.includes(m) ? c.sore.filter(x => x !== m) : [...c.sore, m]; save(); render(); },
   onboardDone() { if (+S.profile.bodyweight > 0) setBodyWeight(dayKey(), +S.profile.bodyweight); S.profile.onboarded = true; save(); render(); },
+  unfold(el) { const k = el.dataset.k, open = el.classList.toggle('open'); ui.open ||= new Set(); if (open) { ui.open.add(k); el.classList.add('over'); } else { ui.open.delete(k); fitText(); } },
   closeSheet() { const v = ui.view === 'workout'; closeSheet(); if (v) render(); },
   resume() { ui.view = 'workout'; render(); keepAwake(); },
   minimize() { cancelListen(); ui.mg = null; ui.cm = null; document.body.classList.remove('lock'); ui.view = null; render(); },
@@ -1057,7 +1082,7 @@ const A = {
     const put = (x, t, s) => { if (x.w) { s.w = fmt(Math.min(x.w, loadCap(exById(t.exId)))); } if (x.r) { s.t = x.r; s.r = ''; delete s.rl; delete s.rr; } if (x.mantra && !s.said) s.mantra = x.mantra; };
     for (const x of l.sets) { const s = e.sets[x.set - 1]; if (s && !s.done) put(x, e, s); }
     for (const x of l.later) { const t = w.exercises.find((q, i) => i !== ei && norm(q.name) === norm(x.name)); if (t) t.sets.filter(s => !s.done).forEach(s => put(x, t, s)); }
-    l.applied = true; (e.coached = e.coached || []).push({ si: l.si, say: String(l.say).slice(0, 200) }); save(); render();
+    l.applied = true; (e.coached = e.coached || []).push({ si: l.si, say: String(l.say).slice(0, 600) }); save(); render();
   },
   startDraft() { const d = S.draft; S.draft = null; startPlan(d); },
   draftTpl() { S.templates.push(planToTpl(S.draft)); save(); render(); toast('Saved to templates'); },
