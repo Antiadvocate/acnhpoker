@@ -87,7 +87,16 @@ input.title { background: transparent; font-size: 30px; font-weight: 800; letter
 .set .rir { height: 50px; border-radius: 13px; background: var(--card2); text-align: center; font: 650 17px var(--num); color: var(--muted); }
 .set .tick { height: 50px; border-radius: 13px; background: var(--card2); text-align: center; font-size: 20px; color: var(--muted); transition: background .15s, color .15s, transform .15s; }
 .set.cur { background: var(--card2); } .set.cur input, .set.cur .rir { background: var(--card); } .set.cur .n { color: var(--accent); } .set.cur .tick { background: var(--accent); color: var(--on-accent); }
-.set.done { background: transparent; } .set.done .tick { background: var(--accent-soft); color: var(--accent); } .set.done input, .set.done .rir { background: transparent; color: var(--muted); } .set.done .n { color: var(--accent); }
+/* where you are: the set to do now is outlined, done sets fold down to a slim filled row, the rest of the lift waits dimmed */
+.set.cur { box-shadow: inset 0 0 0 2px var(--accent); padding: 8px 7px; } .set.cur:not(.locked) .tick { background: var(--card); color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); font-weight: 800; } /* filled only once done */
+.set.up { opacity: .5; }
+.set.done { background: var(--done); padding: 2px 6px; }
+.set.done input, .set.done .rir, .set.done .tick { height: 34px; border-radius: 10px; }
+.set.done input { background: transparent; color: var(--text); font-size: 16px; } .set.done .rir { background: transparent; color: var(--muted); font-size: 15px; }
+.set.done .tick { background: var(--accent); color: var(--on-accent); font-size: 16px; font-weight: 800; } .set.done .n { color: var(--accent); font-size: 14px; } .set.done .prev { font-size: 12px; }
+.set.pop { animation: setflash .6s ease-out; } .set.pop .tick { animation: tickpop .45s cubic-bezier(.2, 1.6, .4, 1); }
+@keyframes tickpop { 0% { transform: scale(.55); } 60% { transform: scale(1.15); } 100% { transform: scale(1); } }
+@keyframes setflash { 0% { background: var(--accent-soft); transform: scale(1.02); } 100% { background: var(--done); transform: scale(1); } }
 /* mantra gate: the current set stays locked until the line is heard */
 .mantra { display: flex; flex-direction: column; gap: 8px; padding: 14px 15px; border-radius: 16px; background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); animation: fade .2s; }
 .mantra .say { font-size: 22px; font-weight: 750; letter-spacing: -.012em; line-height: 1.25; margin: 0; }
@@ -145,7 +154,26 @@ h3.sub { font-size: 13px; font-weight: 700; color: var(--muted); text-transform:
 .bt u { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); border-radius: 2px; } .bv { text-align: right; font: 650 15px var(--num); }
 .chart { position: relative; } .chart svg { width: 100%; height: auto; display: block; touch-action: pan-y; }
 .chart .grid { stroke: var(--line); stroke-width: 1; } .chart .ax { fill: var(--muted); font-size: 10px; } .chart .area { fill: var(--accent); opacity: .1; stroke: none; } .chart .line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
-.chart .dot { fill: var(--accent); stroke: var(--card); stroke-width: 1.5; } .chart .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; } .chart .hot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+.chart .pt { fill: var(--card); stroke: var(--accent); stroke-width: 2; } .chart .pt.best { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+.chart .end { fill: var(--text); font: 700 12px var(--num); } .chart .line { stroke-width: 2; }
+.ckey { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); margin-top: 6px; } .ckey span { display: inline-flex; align-items: center; gap: 6px; }
+.kd { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--accent); box-sizing: border-box; } .kd.best { background: var(--accent); }
+.kc { width: 12px; height: 12px; border-radius: 4px; }
+.spark { display: block; } .spark path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; } .spark circle { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+.item.lift { text-align: left; } .item.lift > div:first-child { display: flex; flex-direction: column; gap: 3px; min-width: 0; } .item.lift .tag { padding: 2px 8px; }
+.lspark { display: flex; align-items: center; gap: 8px; flex: none; } .lspark .num { min-width: 52px; text-align: right; color: var(--text); font-weight: 650; }
+/* rep ladder: one column per session, newest at the right (row-reverse starts the scroll there) */
+.ladder { flex: none; display: flex; flex-direction: row-reverse; gap: 4px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; } .ladder::-webkit-scrollbar { display: none; }
+.lcol { flex: none; width: 44px; display: flex; flex-direction: column; align-items: stretch; gap: 3px; text-align: center; padding-left: 0; }
+.lcol.up { box-shadow: -2px 0 0 0 var(--accent); padding-left: 3px; } .lcol.down { box-shadow: -2px 0 0 0 var(--muted); padding-left: 3px; }
+.lw { font: 700 12.5px var(--num); color: var(--muted); height: 18px; white-space: nowrap; } .lcol.up .lw { color: var(--text); }
+.lc { display: flex; align-items: center; justify-content: center; height: 30px; border-radius: 8px; font: 700 14px var(--num); font-style: normal; color: var(--text); background: var(--card2); }
+.lc sup { font-size: 9px; } .lc.none { background: transparent; }
+.lc.below, .kc.below { background: var(--card2); color: var(--muted); }
+.lc.l1, .kc.l1 { background: color-mix(in srgb, var(--accent) 22%, var(--card)); }
+.lc.l2, .kc.l2 { background: color-mix(in srgb, var(--accent) 50%, var(--card)); }
+.lc.top, .kc.top { background: var(--accent); color: var(--on-accent); }
+.ld { font-size: 11px; color: var(--muted); white-space: nowrap; } .lr { font-size: 10px; color: var(--muted); opacity: .8; } .chart .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; } .chart .hot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
 .chart .tip { position: absolute; top: -6px; background: var(--card2); border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; font-size: 12.5px; color: var(--muted); white-space: nowrap; pointer-events: none; } .chart .tip b { color: var(--text); }
 
 /* coach */

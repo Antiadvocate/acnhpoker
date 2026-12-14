@@ -47,10 +47,10 @@ js/mantra.js            mantra lines, I/You conversion, mic recording with voice
 js/voice.js             RNNoise clean-up, echo playback (looping <audio>), chime, audio unlock
 js/tone.js              mantra voice: sound (tone) and delivery (confidence) measures from the raw clip; felt-vs-read
 js/photos.js            mantra pictures in IndexedDB; shuffled deck so none repeats before all are shown
-js/native.js            Capacitor bridges: Apple Health, local notifications, share sheet. No-ops in a browser
+js/native.js            Capacitor bridges: Apple Health, local notifications, haptics, share sheet. No-ops in a browser
 js/nutrition.js         read-only bridge to the owner's separate Nutrition web app (same github.io origin)
 js/importers.js         Strong CSV and Withings CSV import
-js/charts.js            tiny SVG line chart
+js/charts.js            one-hue charts: line chart (new-best dots), sparkline, rep ladder; tap/hover readout
 js/vendor/rnnoise/      RNNoise WebAssembly (Apache-2.0)
 native/                 Capacitor project inputs: package.json, capacitor.config.json, App.entitlements, icon
 .github/workflows/ios.yml   builds and publishes the IPA
@@ -306,6 +306,20 @@ with segments. Treadmill limits in equipment notes are hard ceilings. After card
   choice chips (`data-a="set"`).
 - `ui` holds transient, unsaved UI state. `openSheet(html)`/`closeSheet()` show the bottom sheet; `toast(msg)`.
 - `save()` writes now, `saveSoon()` debounces.
+- **Haptics:** always `haptic(kind)` from `js/native.js` (`set`, `ok`, `listen`, `alert`), never `navigator.vibrate`:
+  the iPhone's web view ignores the Vibration API, so earlier vibrations never buzzed there. Native uses
+  `@capacitor/haptics`.
+- **Set rows:** the set to do now is outlined (`.cur`, its tick outlined too), done sets fold to a slim filled row
+  (`.done`), later sets of the current lift are dimmed (`.up`), and a tick pops (`ui.pop`) with `haptic('set')`. A
+  filled check means done and nothing else.
+- **Progress → Lifts:** one row per lift, most recent first, with a sparkline of each session's estimated 1RM (best
+  reps when the lift is never loaded), the 8-week change and a tag (New best / Stalled / At max load from
+  `trainingFlags`). Tapping one opens `liftSheet`: best and 8-week tiles, the progress line (filled dots = a new
+  all-time best that session, hollow = the rest, with a key), and the rep ladder (`ladder()` in `js/charts.js`): one
+  column per session, each set's reps shaded by where they landed in that day's range, the load on top with ▲/▼
+  where it stepped. Data comes from `liftHistory(exId)` in `js/store.js`. Charts follow one hue (the accent), 2px
+  lines, hairline grid, clean ticks, the latest value labelled at the line's end. Chart points use class `pt`:
+  `.dot` is the blinking recording dot.
 - The mantra frame and cardio frame paint separately (`paintFrame`, `paintCframe`) so the clock and meter do not
   re-render the page.
 - **Workout timer:** `S.active.timer = { end, total, change?, chEnd? }`. After a set the rest is the lift's

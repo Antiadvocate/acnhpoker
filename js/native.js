@@ -31,6 +31,16 @@ export async function cardioAlerts(list) {
   } catch (e) { console.warn('cardio alert', e); }
 }
 
+// ---------- haptics: the iPhone's web view ignores navigator.vibrate, so the Taptic Engine does it natively ----------
+// set: a set ticked off · ok: a mantra heard · listen: the mic is live · alert: rest over, a mantra due.
+export function haptic(kind = 'tap') {
+  if (!isNative) { try { navigator.vibrate?.({ set: 25, ok: 60, listen: 30, alert: [200, 100, 200] }[kind] ?? 15); } catch { /* none */ } return; }
+  try {
+    const H = plug('Haptics');
+    const p = kind === 'ok' ? H.notification({ type: 'SUCCESS' }) : kind === 'alert' ? H.notification({ type: 'WARNING' }) : H.impact({ style: kind === 'set' ? 'MEDIUM' : 'LIGHT' });
+    p?.catch?.(() => {}); // an older build without the plugin just stays still
+  } catch { /* no plugin */ }
+}
 export async function allowAlerts() { if (!isNative) return false; try { return (await plug('LocalNotifications').requestPermissions()).display === 'granted'; } catch { return false; } }
 
 // ---------- backup export: a web view cannot download a file, so hand it to the share sheet ----------

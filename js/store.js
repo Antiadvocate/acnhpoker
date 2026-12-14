@@ -195,6 +195,19 @@ export function exerciseSeries(exId) {
   }
   return out;
 }
+// Every session of one lift, oldest first: finished sets, rep range, the best set, and the progress measure, the
+// estimated 1RM of the best set (best reps for a lift never loaded). best: a new high over every earlier session.
+export function liftHistory(exId) {
+  const out = []; let hi = 0;
+  const all = lifts().map(w => ({ w, ex: w.exercises.find(e => e.exId === exId) })).filter(x => x.ex && doneSets(x.ex).length);
+  const bw = all.every(x => doneSets(x.ex).every(s => !(+s.w > 0)));
+  for (const { w, ex } of all) {
+    const ds = doneSets(ex), m = s => bw ? +s.r : e1rm(s.w, s.r), top = ds.reduce((a, s) => m(s) > m(a) ? s : a), v = Math.round(m(top) * 10) / 10;
+    out.push({ t: w.start, sets: ds.map(s => ({ w: +s.w || 0, r: +s.r })), lo: ex.repRange?.[0] || 8, hi: ex.repRange?.[1] || 12, top: { w: +top.w || 0, r: +top.r }, v, best: out.length > 0 && v > hi + 0.01, bw });
+    hi = Math.max(hi, v);
+  }
+  return out;
+}
 export function bestE1rm(exId) { return Math.max(0, ...exerciseSeries(exId).map(p => p.v)); }
 
 export function trainedExercises() {

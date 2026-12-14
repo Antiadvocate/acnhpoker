@@ -1,10 +1,10 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
-import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, dayStart, weekFrom, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps, setMuscles } from './store.js';
-import { recommend, weekPace, generateLocal, makeExercise, estMinutes, plateCalc, warmups, changeover, progression, liveAdjust, offTarget } from './engine.js';
+import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, dayStart, weekFrom, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, liftHistory, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps, setMuscles } from './store.js';
+import { recommend, weekPace, trainingFlags, generateLocal, makeExercise, estMinutes, plateCalc, warmups, changeover, progression, liveAdjust, offTarget } from './engine.js';
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
-import { lineChart, initCharts } from './charts.js';
-import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, shareFile, healthConnect, healthPull } from './native.js';
+import { lineChart, sparkline, ladder, bestKey, initCharts } from './charts.js';
+import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, haptic, shareFile, healthConnect, healthPull } from './native.js';
 import { mantraFor, voiced, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
 import { cleanClip, echoPlayer, chime, unlockAudio } from './voice.js';
 import { measureTone, toneVsUsual, toneLog, feltVsRead, MEASURES } from './tone.js';
@@ -375,7 +375,7 @@ async function listenFor(ei, si) {
   if (!S.ai.key) return set('error', { err: 'Add your OpenRouter key under You to check it by voice' });
   set('opening');
   try {
-    const clip = await record({ ctx: actx, words: wordCount(line), onReady: () => { if (ui.mg?.ei === ei && ui.mg.si === si && ui.mg.phase === 'opening') { set('listening'); navigator.vibrate?.(30); } },
+    const clip = await record({ ctx: actx, words: wordCount(line), onReady: () => { if (ui.mg?.ei === ei && ui.mg.si === si && ui.mg.phase === 'opening') { set('listening'); haptic('listen'); } },
       onLevel: v => { for (const b of [$('#mlevel' + ei), $('#mlevelf')]) if (b) b.style.width = Math.round(v * 100) + '%'; } });
     if (S.active?.id !== id || s.said) return;
     if (!clip) return set('miss', { heard: '' });
@@ -383,7 +383,7 @@ async function listenFor(ei, si) {
     const heard = await transcribe(clip);
     if (S.active?.id !== id || s.said) return;
     if (!matches(heard, line)) return set('miss', { heard });
-    s.said = heard.slice(0, 400); save(); navigator.vibrate?.(60);
+    s.said = heard.slice(0, 400); save(); haptic('ok');
     measureTone(clip, actx, line).then(t => { if (!t || S.active?.id !== id) return; s.tone = t; save(); if (!ui.mg) paintMantra(ei); });
     if (s.img) set('ok'); else toast('Heard it. Go.', 1600);
     const first = S.mantra.echo ? startEcho(clip, () => S.active?.id !== id || s.done || ui.view !== 'workout') : null;
@@ -543,14 +543,14 @@ async function cardioAttempt(id) {
   if (!S.ai.key) return set('error', { err: 'Add your OpenRouter key under You to check it by voice' });
   set('opening');
   try {
-    const clip = await record({ ctx: actx, words: wordCount(c.line || cLine(c)), onReady: () => { if (live() && ui.cm.phase === 'opening') { set('listening'); navigator.vibrate?.(30); } },
+    const clip = await record({ ctx: actx, words: wordCount(c.line || cLine(c)), onReady: () => { if (live() && ui.cm.phase === 'opening') { set('listening'); haptic('listen'); } },
       onLevel: v => { const b = $('#mlevelc'); if (b) b.style.width = Math.round(v * 100) + '%'; } });
     if (!live()) return;
     let heard = '';
     if (clip) {
       set('checking'); c.tries = (c.tries || 0) + 1; heard = await transcribe(clip); if (!live()) return;
       if (matches(heard, c.line || cLine(c))) {
-        c.said++; mantraDone(c); save(); navigator.vibrate?.(60);
+        c.said++; mantraDone(c); save(); haptic('ok');
         const tries = c.tries;
         // kept even if the warm-up ends while it is measured: it is still that warm-up's line
         measureTone(clip, actx, c.line || cLine(c)).then(t => { if (!t || (c !== S.activeCardio && c !== S.active?.warmup?.tm)) return; (c.tones ||= []).push({ ...t, tries }); save(); if (!ui.cm) tmRepaint(c); });
@@ -658,7 +658,8 @@ function vWorkout() {
     <div class="sets"><div class="set hd"><span>Set</span><span>Last</span><span>${ex.load === 'bw' ? '+' + U() : U()}</span><span>Reps</span><span>RIR</span><span></span></div>
     ${e.sets.map((s, si) => {
       const pv = lp?.sets[si];
-      return `<div class="set ${s.done ? 'done' : ''} ${si === cur ? 'cur' : ''} ${si === cur && needsMantra(e, s) ? 'locked' : ''}"><span class="n">${si + 1}</span><span class="prev">${pv ? `${fmt(pv.w) || 'BW'}×${+pv.rl > 0 && +pv.rr > 0 ? `${pv.rl}/${pv.rr}` : pv.r}` : '—'}</span>
+      const pop = ui.pop && ui.pop.ei === ei && ui.pop.si === si && Date.now() - ui.pop.at < 900 ? ' pop' : '';
+      return `<div class="set ${s.done ? 'done' : ''} ${si === cur ? 'cur' : ''} ${ei === curEi && !s.done && si > cur ? 'up' : ''} ${si === cur && needsMantra(e, s) ? 'locked' : ''}${pop}"><span class="n">${si + 1}</span><span class="prev">${pv ? `${fmt(pv.w) || 'BW'}×${+pv.rl > 0 && +pv.rr > 0 ? `${pv.rl}/${pv.rr}` : pv.r}` : '—'}</span>
       <input inputmode="decimal" data-bind="active.exercises.${ei}.sets.${si}.w" value="${esc(s.w)}" placeholder="${ex.load === 'bw' ? 'BW' : (pv ? fmt(pv.w) : '')}" aria-label="Weight">
       ${S.exInfo[e.exId]?.sides ? `<span class="lr"><input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.rl" value="${esc(s.rl ?? '')}" placeholder="L${s.t ? ' ' + s.t : ''}" aria-label="Left reps"><input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.rr" value="${esc(s.rr ?? '')}" placeholder="R${s.t ? ' ' + s.t : ''}" aria-label="Right reps"></span>`
       : `<input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.r" value="${esc(s.r)}" placeholder="${s.t || (pv ? pv.r : e.repRange[0] + '–' + e.repRange[1])}" aria-label="Reps">`}
@@ -686,21 +687,57 @@ function vHistory() {
   }).join('');
 }
 
+// ---------- lift progress: how each lift is moving, and the session-by-session detail behind it ----------
+const dshort = t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const topTxt = (x, bw) => bw ? `${x.r} reps` : `${fmt(x.w) || 'BW'} × ${x.r}`;
+// Change in the progress measure over the last 8 weeks: latest against the first session in that window (or the one before
+// the latest, when it is the only one).
+function liftDelta(h) {
+  const last = h.at(-1), from = h.find(x => x.t >= Date.now() - 56 * DAY), base = from && from !== last ? from : h.at(-2);
+  if (!base || !(base.v > 0)) return null;
+  return { pct: Math.round((last.v - base.v) / base.v * 1000) / 10, abs: Math.round((last.v - base.v) * 10) / 10, since: base.t };
+}
+const deltaTxt = d => d ? `${d.pct > 0 ? '▲' : d.pct < 0 ? '▼' : ''}${d.pct > 0 ? '+' : ''}${fmt(d.pct)}%` : '';
+function liftsCard() {
+  const rows = trainedExercises().filter(t => t.n >= 2).map(({ ex, n }) => { const h = liftHistory(ex.id); return { ex, n, h }; }).filter(x => x.h.length >= 2).sort((a, b) => b.h.at(-1).t - a.h.at(-1).t);
+  if (!rows.length) return `<section class="card"><h2>Lifts</h2><div class="empty small">Log a lift twice and its progress shows up here.</div></section>`;
+  const fl = trainingFlags(), stall = new Set(fl.stalls.map(x => x.id)), cap = new Set(fl.capped.map(x => x.id));
+  const list = ui.allLifts ? rows : rows.slice(0, 8);
+  return `<section class="card"><h2>Lifts</h2><p class="muted small">Most recent first. The line is each session's estimated 1-rep max (best reps for bodyweight lifts); the number is the change over 8 weeks. Tap one for every set.</p>
+    <div class="list">${list.map(({ ex, h }) => {
+      const last = h.at(-1), d = liftDelta(h), bw = last.bw;
+      const tag = cap.has(ex.id) ? 'At max load' : stall.has(ex.id) ? 'Stalled' : last.best ? 'New best' : '';
+      return `<button class="item lift" data-a="liftOpen" data-id="${esc(ex.id)}"><div><b>${esc(ex.name)}</b><span class="muted small">${esc(topTxt(last.top, bw))} · ${dshort(last.t)}${tag ? ` · <span class="tag ${tag === 'New best' ? 'on' : ''}">${tag}</span>` : ''}</span></div>
+        <div class="lspark">${sparkline(h.slice(-12).map(x => x.v))}<span class="num small">${deltaTxt(d)}</span></div></button>`;
+    }).join('')}</div>${rows.length > 8 ? `<button class="link" data-a="toggle" data-path="ui.allLifts">${ui.allLifts ? 'Show fewer' : `Show all ${rows.length}`}</button>` : ''}</section>`;
+}
+const liftPoints = h => h.map(x => ({ t: x.t, v: x.v, label: topTxt(x.top, x.bw), best: x.best }));
+function liftSheet(id) {
+  const ex = exById(id), h = liftHistory(id); if (!h.length) return;
+  const bw = h[0].bw, unit = bw ? 'reps' : U(), d = liftDelta(h), top = h.reduce((a, x) => x.v > a.v ? x : a), recent = h.filter(x => x.t >= Date.now() - 56 * DAY).length;
+  const fl = trainingFlags(), st = fl.stalls.find(x => x.id === id), cp = fl.capped.find(x => x.id === id);
+  openSheet(`<div class="eyebrow">Lift progress</div><h2>${esc(ex.name)}</h2>
+    <div class="tiles"><div class="tile"><span>${bw ? 'Best set' : 'Best estimated 1RM'}</span><b>${fmt(top.v)}<small> ${unit}</small></b><span>${esc(topTxt(top.top, bw))} · ${dshort(top.t)}</span></div>
+    <div class="tile"><span>Last 8 weeks</span><b>${d ? deltaTxt(d) : '–'}</b><span>${d ? `${d.abs > 0 ? '+' : ''}${fmt(d.abs)} ${unit} · ` : ''}${recent} session${recent === 1 ? '' : 's'}</span></div></div>
+    ${cp ? `<p class="hint">At the heaviest load your gear allows, with reps past 20. Time for a harder variation.</p>` : st ? `<p class="hint">Stalled: no better top set in the last 3 sessions (${esc(st.txt)}).</p>` : ''}
+    <h3 class="sub">${bw ? 'Best set, reps' : `Estimated 1-rep max, ${U()}`}</h3>${lineChart(liftPoints(h), { unit, label: `${ex.name} progress`, key: h.length <= 30 ? bestKey : '' })}
+    <h3 class="sub">Reps and load, set by set</h3><p class="muted small">Each column is a session, newest on the right, with its top load above it. Shading shows where each set's reps landed in that day's rep range. Reps filling up to the top, then the load stepping up (▲), is double progression working.</p>
+    ${ladder(h.slice(-20), { unit: U(), bw })}
+    <button class="btn wide" data-a="closeSheet">Done</button>`);
+}
+
 function vProgress() {
   const now = Date.now(), vol = muscleVolume(weekFrom()), T = targets();
   const l7 = lifts().filter(w => w.start >= weekFrom()), l28 = lifts().filter(w => w.start >= dayStart(now, 27)).length;
   const sets7 = l7.reduce((a, w) => a + workoutStats(w).sets, 0);
   const sl = S.sleepLog.filter(x => x.date >= dayKey(weekFrom())), slAvg = sl.length ? sl.reduce((a, x) => a + x.hours, 0) / sl.length : null;
-  const tr = trainedExercises();
-  if (!ui.trendEx || !tr.some(t => t.ex.id === ui.trendEx)) ui.trendEx = tr[0]?.ex.id || null;
-  const series = ui.trendEx ? exerciseSeries(ui.trendEx) : [];
   const max = Math.max(...MUSCLES.map(m => Math.max(vol[m.id] || 0, T[m.id])), 1) * 1.1;
   const bw = S.body.slice(-90).map(b => ({ t: new Date(b.date + 'T12:00').getTime(), v: b.weight }));
   return `<header class="top"><h1>Progress</h1></header>
   <div class="tiles"><div class="tile"><span>Lifts, 7 days</span><b class="c1">${l7.length}<small>/${S.profile.daysPerWeek}</small></b></div><div class="tile"><span>Hard sets, 7 days</span><b class="c3">${sets7}</b></div><div class="tile"><span>Lifts, 28 days</span><b>${l28}</b></div><div class="tile"><span>Sleep, 7-day average</span><b class="c2">${slAvg ? fmt(Math.round(slAvg * 10) / 10) + '<small> h</small>' : '—'}</b></div></div>
   <section class="card"><h2>Sets per muscle, 7 days</h2><p class="muted small">Today and the 6 days before, against your target. Secondary work counts half. The tick is the target.</p>
     <div class="bars">${MUSCLES.map(m => { const v = vol[m.id] || 0, t = T[m.id]; return `<div class="bar ${v >= t ? 'hit' : ''}" title="${m.name}: ${fmt(v)} of ${t} sets"><span class="bl">${m.name}</span><div class="bt"><i style="width:${Math.min(100, v / max * 100)}%"></i><u style="left:${t / max * 100}%"></u></div><span class="bv">${fmt(v)}<small>/${t}</small></span></div>`; }).join('')}</div></section>
-  <section class="card"><h2>Strength trend</h2>${tr.length ? `<select data-bind="ui.trendEx" data-render="1">${tr.map(t => `<option value="${t.ex.id}" ${t.ex.id === ui.trendEx ? 'selected' : ''}>${esc(t.ex.name)} (${t.n})</option>`).join('')}</select><p class="muted small">Estimated 1-rep max per session, ${U()}. For hypertrophy the line just needs to drift up.</p>${lineChart(series, { unit: U(), label: 'Estimated 1RM' })}` : '<div class="empty small">Log a few sessions and your lifts chart here.</div>'}</section>
+  ${liftsCard()}
   ${voiceCard()}
   ${sideGaps().length ? `<section class="card"><h2>Left vs right</h2><p class="muted small">Average reps per set on lifts you log per side, last 6 sessions each.</p><div class="list">${sideGaps().map(g => `<div class="item"><div><b>${esc(g.name)}</b><span class="muted small">${g.n} sets</span></div><span>L ${fmt(g.l)} · R ${fmt(g.r)}</span></div>`).join('')}</div></section>` : ''}
   <section class="card"><h2>Bodyweight</h2><div class="inline"><input inputmode="decimal" id="bwIn" placeholder="${latestWeight() ?? 'Today'} ${U()}"><button class="btn" data-a="logWeight">Log</button></div>${lineChart(bw, { unit: U(), label: 'Bodyweight' })}
@@ -841,7 +878,7 @@ function closeSheet() { $('#sheet').classList.remove('on'); $('#sheet').innerHTM
 // ================= timer / audio =================
 let actx;
 function ensureAudio() { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch { /* no audio */ } }
-function beep() { navigator.vibrate?.([200, 100, 200]); chime(actx); }
+function beep() { haptic('alert'); chime(actx); }
 document.addEventListener('pointerdown', unlockAudio, { capture: true });
 function tick() {
   if (echoStale()) stopEcho();
@@ -970,7 +1007,7 @@ function exMenuSheet(ei) {
   ${S.mantra.on ? `<label class="field"><span>Mantra for this lift</span><input data-bind="active.exercises.${ei}.mantra" value="${esc(e.mantra || '')}" placeholder="${esc(S.mantra.text)}"></label>` : ''}
   <button class="check ${S.exInfo[e.exId].sides ? 'on' : ''}" data-a="exSides" data-ei="${ei}"><i></i>Log left and right reps separately</button>
   <label class="field"><span>Standing note for this lift</span><textarea rows="2" data-bind="exInfo.${e.exId}.note" placeholder="Stays with the lift every session and the coach reads it: seat on 4, left side first, stop at parallel, bothers my elbow past 20 reps…">${esc(S.exInfo[e.exId].note)}</textarea></label>
-  ${ser.length > 1 ? `<div class="field"><span>Estimated 1RM, ${U()}</span>${lineChart(ser, { unit: U(), label: 'Estimated 1RM' })}</div>` : ''}
+  ${ser.length > 1 ? `<div class="field"><span>Estimated 1RM, ${U()}</span>${lineChart(liftPoints(liftHistory(e.exId)), { unit: U(), label: 'Estimated 1RM', key: bestKey })}</div><button class="btn sm" data-a="liftOpen" data-id="${esc(e.exId)}">Every set, session by session</button>` : ''}
   <div class="row"><button class="btn" data-a="pickOpen" data-mode="swap" data-ei="${ei}">Swap</button><button class="btn" data-a="exMove" data-ei="${ei}" data-d="-1">Move up</button><button class="btn" data-a="exMove" data-ei="${ei}" data-d="1">Move down</button></div>
   <button class="btn ghost wide danger" data-a="exRemove" data-ei="${ei}">Remove from workout</button>
   <button class="btn ghost wide danger" data-a="exAvoid" data-ei="${ei}">Remove and never program it again</button>`);
@@ -1026,6 +1063,7 @@ const A = {
   sore(el) { const c = checkin(), m = el.dataset.m; c.sore = c.sore.includes(m) ? c.sore.filter(x => x !== m) : [...c.sore, m]; save(); render(); },
   onboardDone() { if (+S.profile.bodyweight > 0) setBodyWeight(dayKey(), +S.profile.bodyweight); S.profile.onboarded = true; save(); render(); },
   unfold(el) { const k = el.dataset.k, open = el.classList.toggle('open'); ui.open ||= new Set(); if (open) { ui.open.add(k); el.classList.add('over'); } else { ui.open.delete(k); fitText(); } },
+  liftOpen(el) { liftSheet(el.dataset.id); },
   closeSheet() { const v = ui.view === 'workout'; closeSheet(); if (v) render(); },
   resume() { ui.view = 'workout'; render(); keepAwake(); },
   minimize() { cancelListen(); ui.mg = null; ui.cm = null; document.body.classList.remove('lock'); ui.view = null; render(); },
@@ -1121,6 +1159,7 @@ const A = {
     if (s.w === '' && pv && +pv.w > 0) s.w = fmt(pv.w);
     const best = bestE1rm(ex.exId), mine = e1rm(s.w, s.r), sess = Math.max(0, ...ex.sets.filter(x => x.done).map(x => e1rm(x.w, x.r)));
     s.done = true; if (echo?.s === s) stopEcho();
+    haptic('set'); ui.pop = { ei: +el.dataset.ei, si, at: Date.now() }; // the tick pops on the re-render below
     const nx = ex.sets[si + 1]; if (nx && !nx.done && nx.w === '') nx.w = s.w;
     if (best > 0 && mine > best + 0.01 && mine > sess) toast(`PR. Estimated 1RM ${Math.round(mine)} ${U()} on ${ex.name}.`, 3500);
     if (wuRunning(w.warmup)) wuEnd(w.warmup);
