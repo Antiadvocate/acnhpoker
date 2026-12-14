@@ -280,12 +280,24 @@ function mantraBox(e, ei, si) {
 }
 // Full-frame picture while you say it: one of your mantra photos, a new random one each set.
 const wordCount = t => String(t || '').trim().split(/\s+/).filter(Boolean).length || 4;
-const FRAME = new Set(['opening', 'listening', 'checking', 'miss', 'error', 'ok', 'fade']);
+const FRAME = new Set(['opening', 'listening', 'checking', 'miss', 'error', 'ok', 'rest', 'fade']);
 // Once it's heard: the words go, the picture stays through one playback of your voice, then fades out.
 const HOLD_MAX = 9000, FADE_MS = 1400;
-async function holdThenFade(first, set, still) {
-  await Promise.race([first || new Promise(r => setTimeout(r, 1600)), new Promise(r => setTimeout(r, HOLD_MAX))]);
+// resting(): when given and true, the line was said during the rest timer, so the picture stays (phase 'rest') until
+// the rest is over or skipped, and only then fades.
+async function holdThenFade(first, set, still, resting) {
+  const played = Promise.race([first || new Promise(r => setTimeout(r, 1600)), new Promise(r => setTimeout(r, HOLD_MAX))]);
+  if (resting?.()) {
+    set('rest');
+    await new Promise(r => { const t = setInterval(() => { if (!resting() || !still()) { clearInterval(t); r(); } }, 250); });
+  }
+  await played;
   if (!still()) return; set('fade'); await new Promise(r => setTimeout(r, FADE_MS));
+}
+// While the picture holds through rest it covers the rest dock, so a slim strip carries the clock, the tag and Skip rest.
+function restStrip(m, s) {
+  const t = S.active?.timer, b = (v, l) => `<button class="${s.felt === v ? 'on' : ''}" data-a="felt" data-ei="${m.ei}" data-si="${m.si}" data-v="${v}">${l}</button>`;
+  return `<footer class="mrest"><span class="muted small">Rest</span><b id="mresttime" class="num">${clock(t ? Math.max(0, (t.end - Date.now()) / 1000) : 0)}</b><div class="seg">${b('felt', 'Felt')}${b('read', 'Read')}</div><button class="link" data-a="timerSkip">Skip rest</button></footer>`;
 }
 function frameHtml() {
   const m = ui.mg, e = m && S.active?.exercises[m.ei], s = e?.sets[m.si];
@@ -296,7 +308,7 @@ function frameHtml() {
   return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
     <span class="muted small">${esc(e.name)} · set ${m.si + 1}${saidTxt()}</span><p class="say">“${esc(mantraFor(e, s))}”</p><div class="mstat">${status}</div>
     ${m.phase === 'listening' ? `<div class="meter"><i id="mlevelf"></i></div>` : ''}
-    <div class="row">${/miss|error/.test(m.phase) ? btn('mantraGo', 'Again', 'primary') + btn('mantraSkip', 'Skip', 'ghost') : m.phase === 'ok' ? '' : btn('mantraCancel', 'Not yet', 'ghost') + btn('mantraSkip', 'Skip', 'ghost')}</div></div></div>`;
+    <div class="row">${/miss|error/.test(m.phase) ? btn('mantraGo', 'Again', 'primary') + btn('mantraSkip', 'Skip', 'ghost') : /ok|rest/.test(m.phase) ? '' : btn('mantraCancel', 'Not yet', 'ghost') + btn('mantraSkip', 'Skip', 'ghost')}</div></div>${m.phase === 'rest' ? restStrip(m, s) : ''}</div>`;
 }
 function paintFrame() { const el = $('#mframe'); if (el) el.innerHTML = frameHtml(); document.body.classList.toggle('lock', !!el?.innerHTML || $('#sheet').classList.contains('on')); }
 // Felt or read: once a line has passed, and while it replays through the set, the athlete tags it by ear.
@@ -345,7 +357,7 @@ async function listenFor(ei, si) {
     measureTone(clip, actx, line).then(t => { if (!t || S.active?.id !== id) return; s.tone = t; save(); if (!ui.mg) paintMantra(ei); });
     if (s.img) set('ok'); else toast('Heard it. Go.', 1600);
     const first = S.mantra.echo ? startEcho(clip, () => S.active?.id !== id || s.done || ui.view !== 'workout') : null;
-    if (s.img) await holdThenFade(first, set, () => ui.mg?.si === si && ui.mg.ei === ei);
+    if (s.img) await holdThenFade(first, set, () => ui.mg?.si === si && ui.mg.ei === ei, () => S.active?.id === id && !!S.active.timer && Date.now() < S.active.timer.end);
     if (ui.mg?.si === si && ui.mg.ei === ei) ui.mg = null;
     if (S.active?.id === id) render();
   } catch (err) { if (S.active?.id === id) set('error', { err: err.message }); }
@@ -759,6 +771,7 @@ function tick() {
   const el = $('#elapsed') || $('#elapsed2'); if (el) el.textContent = clock((Date.now() - w.start) / 1000);
   const dock = $('#dock'), t = w.timer;
   if (t && Date.now() >= t.end) { w.timer = null; save(); beep(); toast('Rest over. Go.'); setTimeout(autoListen, 700); }
+  const mr = $('#mresttime'); if (mr && w.timer) mr.textContent = clock(Math.max(0, (w.timer.end - Date.now()) / 1000));
   if (!dock) return;
   if (!w.timer) { dock.hidden = true; return; }
   dock.hidden = false;

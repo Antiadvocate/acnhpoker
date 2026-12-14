@@ -209,7 +209,9 @@ Before each set the owner says a line out loud; the set stays locked until the p
   contractions and allows about one word error per five words of the target.
 - **Picture:** with mantra pictures added, each set fills the screen with one (`randomPhoto()`: a shuffled deck
   persisted in `S.mantra.seen`, no repeats until all are shown, none back to back). On success the words disappear,
-  the picture holds for one playback of the owner's own clip, then fades (`holdThenFade`, `.mframe.fade`).
+  the picture holds for one playback of the owner's own clip, then fades (`holdThenFade`, `.mframe.fade`). Said
+  while the rest timer is running, it holds (phase `rest`) until the rest is over or skipped, then fades; since it
+  covers the rest dock, a strip on it (`restStrip`) carries the rest clock, Felt/Read and Skip rest.
 - **Echo:** the clip that passed is cleaned with RNNoise and loops every `gap` seconds through the set
   (`echoPlayer`: an `<audio>` element looping a WAV with the gap baked in, so it keeps playing when the app is in the
   background; `UIBackgroundModes audio` is set in the IPA). A chime plays when a mantra is due.
