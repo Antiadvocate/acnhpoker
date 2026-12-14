@@ -62,11 +62,15 @@ export function increment(ex) {
 
 // Progression from evidence: compare what was prescribed with what was actually done,
 // then ask for slightly more than demonstrated capacity.
+// Rep targets are one number for every set, as a program writes them (3 × 9, not 9, 10, 8). It comes from the weakest
+// set at the top load: a set that went a rep or two further is evidence for the load decision (beat/easy), not a new
+// per-set shape to copy, so 5 then 7 last time means 6 on both today, not 6 then 8.
 export function progression(exId, repRange, n = 3) {
   const ex = exById(exId), lp = lastPerf(exId), [lo, hi] = repRange, u = S.profile.units;
   if (!lp) return { w: '', reps: [], verdict: 'new', rx: '', hint: ex.load === 'bw' ? 'First time logged. Stop 1–2 reps short of failure — today sets your baseline.' : `First time logged. Pick a load you could do ${hi + 2} times, stop at ${hi}. Today sets your baseline.` };
   const sets = lp.sets, top = Math.max(...sets.map(s => +s.w || 0));
-  const atTop = sets.filter(s => (+s.w || 0) === top), reps = atTop.map(s => +s.r);
+  const atTop = sets.filter(s => (+s.w || 0) === top), reps = atTop.map(s => +s.r), low = Math.min(...reps);
+  const same = t => Array(n).fill(t);
   const rirs = sets.map(s => s.rir).filter(x => x != null), avgRir = rirs.length ? rirs.reduce((x, y) => x + y, 0) / rirs.length : null;
   const plan = lp.plan, inc = increment(ex), tRir = lp.rir ?? 2;
   const load = w => +w > 0 ? `${fmt(w)} ${u}` : 'bodyweight';
@@ -81,21 +85,19 @@ export function progression(exId, repRange, n = 3) {
       const w = top + (easy && topped ? inc * 2 : inc);
       return { w, reps: Array(n).fill(Math.min(hi, lo + 1)), verdict: 'beat', rx, hint: `${rx}. That was under your capacity. Today: ${load(w)} × ${Math.min(hi, lo + 1)}+.` };
     }
-    const t = Array.from({ length: n }, (_, i) => (reps[i] ?? reps[reps.length - 1]) + 1);
-    return { w: top || '', reps: t, verdict: 'beat', rx, hint: `${rx}. Today: ${t.join(', ')} reps, or add load.` };
+    const t = low + 1;
+    return { w: top || '', reps: same(t), verdict: 'beat', rx, hint: `${rx}. Today: ${t} reps on every set, or add load.` };
   }
   if (under || short) {
     const drop = inc && top > inc && reps.filter(r => r < lo - 1).length >= 2 && (avgRir == null || avgRir <= 1);
     const w = drop ? top - inc : top;
-    const t = Array.from({ length: n }, (_, i) => drop ? lo : Math.max(lo, reps[i] ?? lo));
+    const t = same(drop ? lo : Math.max(lo, low));
     const why = short ? `You stopped ${plan.n - sets.length} set${plan.n - sets.length > 1 ? 's' : ''} short, so the load holds: finish all ${n} at ${load(w)} first.`
       : drop ? `That load is past your capacity for this range. Today: ${load(w)}, ${lo}+ on every set.` : `Hold ${load(w)} and get every set to ${lo}+.`;
     return { w: w || '', reps: t, verdict: 'short', rx, hint: `${rx}. ${why}` };
   }
-  const grinding = avgRir != null && avgRir < 1;
-  let left = grinding ? 1 : n;
-  const t = Array.from({ length: n }, (_, i) => { const last = reps[i] ?? reps[reps.length - 1]; if (last < hi && left > 0) { left--; return last + 1; } return Math.min(last, hi); });
-  return { w: top || '', reps: t, verdict: 'met', rx, hint: `${rx}. Today: ${load(top)} × ${t.join(', ')} — ${grinding ? 'one more rep than you showed; you were at failure' : 'a rep more per set than you showed'}.` };
+  const grinding = avgRir != null && avgRir < 1, t = Math.min(hi, grinding ? Math.max(lo, low) : low + 1);
+  return { w: top || '', reps: same(t), verdict: 'met', rx, hint: `${rx}. Today: ${load(top)} × ${t} on every set — ${grinding ? 'match your weakest set on all of them; you were at failure' : 'one more than your weakest set'}.` };
 }
 
 export function makeExercise(exId, n, repRange, rir, restSec, note = '', weight = null) {
@@ -112,13 +114,13 @@ export function makeExercise(exId, n, repRange, rir, restSec, note = '', weight 
   const w = capped ? cap : override ? weight : p.w;
   // At the equipment's ceiling the only way up is reps: one more than last time at that load.
   const lp = capped ? lastPerf(exId) : null, atCap = lp ? lp.sets.filter(s => +s.w >= cap) : [];
-  const capReps = i => atCap.length ? Math.min(60, +(atCap[i] || atCap[atCap.length - 1]).r + 1) : '';
+  const capReps = () => atCap.length ? Math.min(60, Math.min(...atCap.map(s => +s.r)) + 1) : '';
   return {
     exId, name: ex.name, repRange, rir, restSec, note,
     hint: capped ? `${p.rx ? p.rx + '. ' : ''}Your equipment tops out at ${fmt(cap)} ${S.profile.units} here, so the load stays put: add reps, slow the lowering, pause in the stretch.`
       : override && p.rx ? `${p.rx}. Coach set ${fmt(w)} ${S.profile.units} today.${guard ? ' ' + guard : ''}` : guard ? `${p.hint} ${guard}` : p.hint,
     plan: { n, w: +w || 0, lo: repRange[0], hi: repRange[1], rir },
-    sets: Array.from({ length: n }, (_, i) => ({ w: w === '' ? '' : fmt(w), r: '', t: capped ? capReps(i) : override ? '' : (p.reps[i] ?? ''), rir: null, done: false })),
+    sets: Array.from({ length: n }, (_, i) => ({ w: w === '' ? '' : fmt(w), r: '', t: capped ? capReps() : override ? '' : (p.reps[i] ?? ''), rir: null, done: false })),
   };
 }
 
@@ -153,8 +155,9 @@ export function liveAdjust(e, si) {
     say: `${fmt(w) || 'Bodyweight'} × ${r} with ~${tank} left${guess}. ${stuck ? (w >= cap ? `You're at this equipment's ceiling, so` : `No smaller load jump here, so`) + ` chase reps: ${Math.max(lo, base - 1)} next, and slow the lowering to make them count.` : `Hold the load and aim for ${Math.max(lo, base - 1)}.`}` };
 }
 
+// Session minutes: each set plus its rest, each lift's ramp sets, about a minute of changeover between lifts.
 export function estMinutes(exs) {
-  return Math.round((exs.reduce((a, e) => a + e.sets.length * (45 + e.restSec), 0)) / 60 + 4);
+  return Math.round((exs.reduce((a, e) => a + e.sets.length * (45 + e.restSec) + (+e.ramp || 0) * 45, 0) + Math.max(0, exs.length - 1) * 60) / 60 + 2);
 }
 
 export function generateLocal(checkin) {
@@ -202,6 +205,9 @@ export function generateLocal(checkin) {
   const bigOrder = ['quads', 'hamstrings', 'chest', 'back', 'shoulders', 'glutes'];
   plan.sort((a, b) => (a.ex.kind === b.ex.kind ? 0 : a.ex.kind === 'c' ? -1 : 1) || (bigOrder.indexOf(a.ex.primary) + 9) % 9 - (bigOrder.indexOf(b.ex.primary) + 9) % 9);
   const exercises = plan.map(p => p.item);
+  // Ramp sets on loaded compounds: two on the first, one on each later one; isolations go straight in.
+  let firstComp = true;
+  for (const p of plan) if (p.ex.kind === 'c' && p.ex.load !== 'bw') { p.item.ramp = firstComp ? 2 : 1; firstComp = false; }
   const short = type.m.map(m => ({ m, ...nm[m] })).filter(x => x.need > 0.3).sort((a, b) => b.need - a.need).slice(0, 2);
   const why = [];
   if (short.length) why.push(`${short.map(x => `${MUSCLE_NAME[x.m]} (${fmt(x.done)}/${x.target} sets)`).join(' and ')} ${short.length > 1 ? 'are' : 'is'} furthest behind this week, so they lead.`);
@@ -233,11 +239,27 @@ export function plateCalc(total, bar = +S.gear.barWeight || 45) {
   else for (const { p, n } of st) for (let k = n; k > 0 && side >= p - 1e-9; k--) { out.push(p); side -= p; }
   return { ok: side < 0.01, out, left: side < 0.01 ? 0 : side * 2, text: out.length ? out.join(' · ') + ' per side' + (side >= 0.01 ? ` (+${fmt(side)} unloadable)` : '') : 'Empty bar' };
 }
-export function warmups(work, isBarbell) {
-  work = +work; if (!work) return [];
+// Ramp-up sets before the first working set: n of them (the coach picks 0–4 per lift; 3 when nobody said).
+const RAMPS = { 1: [[0.6, 5]], 2: [[0.5, 8], [0.75, 3]], 3: [[0.4, 8], [0.6, 5], [0.8, 3]], 4: [[0.4, 8], [0.55, 5], [0.7, 3], [0.85, 1]] };
+export function warmups(work, isBarbell, n = 3) {
+  work = +work; n = Math.max(0, Math.min(4, Math.round(+n) || 0)); if (!work || !n) return [];
   const bar = +S.gear.barWeight || 45, r5 = x => Math.max(isBarbell ? bar : 5, Math.round(x / 5) * 5);
-  const steps = [[0.4, 8], [0.6, 5], [0.8, 3]].map(([p, r]) => ({ w: r5(work * p), r }));
+  const steps = RAMPS[n].map(([p, r]) => ({ w: r5(work * p), r }));
   return steps.filter((s, i) => s.w < work && (i === 0 || s.w > steps[i - 1].w));
+}
+
+// Changeover between two lifts, in seconds: strip this one, load and set up the next, do its ramp sets.
+// Plates are counted on both sides; on the same kind of bar only the plates that differ move. Rough on purpose:
+// about 6 s a plate, 30 s to walk over and set up a barbell (20 s for anything else), 45 s a ramp set.
+export function changeover(from, to, bar = () => +S.gear.barWeight || 45) {
+  const exF = exById(from.exId), exT = exById(to.exId);
+  const lastW = +([...from.sets].reverse().find(s => s.done)?.w) || 0, nextW = +to.sets.find(s => !s.done)?.w || 0;
+  const pl = (ex, e, w) => ex?.load === 'bb' && w > 0 ? plateCalc(w, bar(e)).out : [];
+  const a = pl(exF, from, lastW), b = pl(exT, to, nextW);
+  let moved = a.length + b.length;
+  if (a.length && b.length && bar(from) === bar(to)) { const left = [...b]; let keep = 0; for (const p of a) { const i = left.indexOf(p); if (i >= 0) { left.splice(i, 1); keep++; } } moved -= 2 * keep; }
+  const ramp = Math.min(4, +to.ramp || 0);
+  return Math.min(300, Math.round(moved * 2 * 6 + (exT?.load === 'bb' ? 30 : 20) + ramp * 45));
 }
 
 // ---------- progress flags: what a coach watching the log would notice ----------

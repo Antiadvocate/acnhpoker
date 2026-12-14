@@ -1,6 +1,6 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
 import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps, setMuscles } from './store.js';
-import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups, progression, liveAdjust, offTarget } from './engine.js';
+import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups, changeover, progression, liveAdjust, offTarget } from './engine.js';
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
@@ -167,9 +167,12 @@ function musPop(id, m) {
 }
 const musRefresh = id => document.querySelectorAll(`.mus[data-id="${CSS.escape(id)}"]`).forEach(b => { b.innerHTML = musText(id); });
 function planRows(exs) {
-  return `<ol class="plan">${exs.map(e => `<li><div><b>${esc(e.name)}</b>${musLine(e.exId)}<span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}${e.sets[0]?.w ? ` · ${e.sets[0].w} ${U()}` : ''}</span>${e.note ? `<span class="note">${esc(e.note)}</span>` : ''}</div></li>`).join('')}</ol>`;
+  return `<ol class="plan">${exs.map(e => `<li><div><b>${esc(e.name)}</b>${musLine(e.exId)}<span class="muted small">${e.ramp ? `${e.ramp} ramp + ` : ''}${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}${e.sets[0]?.w ? ` · ${e.sets[0].w} ${U()}` : ''}</span>${e.note ? `<span class="note">${esc(e.note)}</span>` : ''}</div></li>`).join('')}</ol>`;
 }
 
+const wuWhat = k => [k.where, `${k.min} min`, k.incline && `${k.incline}% incline`, k.speed && `${k.speed} mph`].filter(Boolean).join(' · ');
+const warmRow = k => `<div class="crow"><b>First: ${esc(k.name)}</b><span class="muted small">${esc(wuWhat(k))}${k.note ? ' · ' + esc(k.note) : ''}</span></div>`;
+const planMin = p => (p.exercises.length ? estMinutes(p.exercises) : 0) + (p.exercises.length && p.warmup ? p.warmup.min : 0) + (p.cardio?.min || 0);
 // Food typed in on Today: kept per day (the latest numbers win) so the coach can read eating against training.
 const LAST_ATE = [[0, 'Just now'], [1, '1 h ago'], [2, '2 h'], [3, '3 h'], [4, '4 h+'], ['fasted', 'Not yet today']];
 function lastAteChips(f) {
@@ -214,7 +217,7 @@ function vToday() {
     </div>` : ''}
   </section>
   ${d?.rest ? `<section class="card draft" id="draft"><div class="eyebrow">Coach · rest day</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}
-    <div class="row"><button class="btn" data-a="buildAI" data-force="1" ${ui.building ? 'disabled' : ''}>Train anyway</button><button class="btn" data-a="draftDrop">Got it</button></div></section>` : d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${(d.exercises.length ? estMinutes(d.exercises) : 0) + (d.cardio?.min || 0)} min${d.exercises.length ? ` · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${d.exercises.length ? planRows(d.exercises) : ''}${d.cardio ? cardioRow(d.cardio).replace('Then: ', d.exercises.length ? 'Then: ' : '') : ''}
+    <div class="row"><button class="btn" data-a="buildAI" data-force="1" ${ui.building ? 'disabled' : ''}>Train anyway</button><button class="btn" data-a="draftDrop">Got it</button></div></section>` : d ? `<section class="card draft" id="draft"><div class="eyebrow">${d.source === 'coach' ? `Coach · ${esc(S.ai.model.split('/').pop())}` : 'Quick build'} · ~${planMin(d)} min${d.exercises.length ? ` · ${d.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(d.title)}</h2>${d.rationale ? `<p class="muted">${esc(d.rationale)}</p>` : ''}${d.exercises.length && d.warmup ? warmRow(d.warmup) : ''}${d.exercises.length ? planRows(d.exercises) : ''}${d.cardio ? cardioRow(d.cardio).replace('Then: ', d.exercises.length ? 'Then: ' : '') : ''}
     <button class="btn primary big" data-a="startDraft">${d.exercises.length ? 'Start workout' : 'Start cardio'}</button><div class="row">${d.exercises.length ? '<button class="btn" data-a="draftTpl">Save as template</button>' : ''}<button class="btn" data-a="draftDrop">Discard</button></div></section>` : ''}
   ${backupDue ? `<section class="card"><h2>Back up your log</h2><p class="muted small">${S.workouts.length} sessions live only in this browser${S.lastBackup ? `, last saved ${dateLabel(S.lastBackup)}` : ' and have never been saved out'}. Clearing site data or a phone restore would take them.</p><div class="row"><button class="btn primary" data-a="exportData">Save a backup file</button><button class="btn" data-a="backupLater">Later</button></div></section>` : ''}
   ${nutritionCard()}
@@ -560,6 +563,22 @@ function cardioTick() {
   if (left <= 0 && !ui.cm && ui.view === 'cardio' && document.visibilityState === 'visible' && !$('#sheet').classList.contains('on')) promptCardio();
 }
 
+// The general warm-up the coach planned before the first lift: its own short clock, no mantra, Done or Skip.
+const wuRunning = k => k && k.end && k.done == null && !k.skipped;
+function wuCard(w) {
+  const k = w.warmup; if (!k) return '';
+  if (k.done != null || k.skipped) return `<p class="muted small pad">${k.skipped ? 'Warm-up skipped' : `Warm-up done · ${Math.max(1, Math.round(k.done / 60))} min`}</p>`;
+  const run = wuRunning(k);
+  return `<section class="card wu"><div class="eyebrow acc">Warm-up first</div><div class="segrow"><div><b class="segbig">${esc(k.name)}</b><span class="segwhat">${esc(wuWhat(k))}</span></div>${run ? `<div class="segleft"><b id="wuleft" class="num">${clock(Math.max(0, (k.end - Date.now()) / 1000))}</b><span class="muted small">left</span></div>` : ''}</div>
+  ${k.note ? `<p class="note">${esc(k.note)}</p>` : ''}<div class="row">${run ? '<button class="btn primary sm" data-a="wuDone">Done</button>' : `<button class="btn primary sm" data-a="wuStart">Start ${k.min} min</button>`}<button class="btn sm" data-a="wuSkip">Skip</button></div></section>`;
+}
+const wuLog = k => ({ name: k.name, min: k.min, ...(k.skipped ? { skipped: true } : k.done != null ? { done: k.done } : k.start ? { done: Math.round((Date.now() - k.start) / 1000) } : { unmarked: true }) });
+// Ramp sets the coach asked for, with loads from the first working set; gone once the lift has started.
+function rampLine(e, ex) {
+  if (!e.ramp || e.sets.some(s => s.done)) return '';
+  const work = +(e.sets.find(s => +s.w > 0)?.w) || 0, wu = work && ex.load !== 'bw' ? warmups(work, ex.load === 'bb', e.ramp) : [];
+  return `<p class="ramp">Warm up: ${wu.length ? wu.map(s => `${fmt(s.w)} × ${s.r}`).join(' · ') : `${e.ramp} easy ramp set${e.ramp > 1 ? 's' : ''}`}</p>`;
+}
 function vWorkout() {
   const w = S.active;
   const total = w.exercises.reduce((a, e) => a + e.sets.length, 0), done = w.exercises.reduce((a, e) => a + e.sets.filter(s => s.done).length, 0);
@@ -568,11 +587,12 @@ function vWorkout() {
   <div class="progress"><i style="width:${total ? done / total * 100 : 0}%"></i></div>
   <input class="title" data-bind="active.title" value="${esc(w.title)}" aria-label="Workout name">
   ${w.rationale ? `<p class="muted small pad">${esc(w.rationale)}</p>` : ''}
+  ${wuCard(w)}
   <div class="seg-row"><span class="muted small">Set-by-set coach${S.ai.key ? '' : ' (app math)'}</span><div class="seg">${[['off', 'Off'], ['button', 'On tap'], ['auto', 'Auto']].map(([v, l]) => `<button class="${S.ai.live === v ? 'on' : ''}" data-a="set" data-path="ai.live" data-val="${v}">${l}</button>`).join('')}</div></div>
   ${w.exercises.map((e, ei) => {
     const ex = exById(e.exId), lp = lastPerf(e.exId), allDone = e.sets.every(x => x.done), cur = ei === curEi ? e.sets.findIndex(x => !x.done) : -1;
     return `<section class="card ex ${allDone ? 'fin' : ''}"><div class="head"><div><h3>${esc(e.name)}</h3>${musLine(e.exId)}<span class="muted small">${e.sets.length} × ${e.repRange[0]}–${e.repRange[1]} · RIR ${e.rir} · rest ${clock(e.restSec)}</span></div><button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Exercise options">⋯</button></div>
-    ${e.note ? `<p class="note">${esc(e.note)}</p>` : ''}${(S.exInfo[e.exId]?.note || '').trim() ? `<p class="note">Your note: ${esc(S.exInfo[e.exId].note)}</p>` : ''}${e.hint ? `<p class="hint">${esc(e.hint)}</p>` : ''}${ex.load === 'bb' ? plateBox(e, ei) : ''}
+    ${e.note ? `<p class="note">${esc(e.note)}</p>` : ''}${(S.exInfo[e.exId]?.note || '').trim() ? `<p class="note">Your note: ${esc(S.exInfo[e.exId].note)}</p>` : ''}${e.hint ? `<p class="hint">${esc(e.hint)}</p>` : ''}${rampLine(e, ex)}${ex.load === 'bb' ? plateBox(e, ei) : ''}
     ${S.mantra.on && cur >= 0 ? `<div id="mantra${ei}">${mantraSlot(e, ei, cur)}</div>` : ''}
     <div class="sets"><div class="set hd"><span>Set</span><span>Last</span><span>${ex.load === 'bw' ? '+' + U() : U()}</span><span>Reps</span><span>RIR</span><span></span></div>
     ${e.sets.map((s, si) => {
@@ -591,7 +611,7 @@ function vWorkout() {
   <button class="btn wide" data-a="pickOpen" data-mode="add">+ Add exercise</button>
   <button class="btn ghost wide danger" data-a="cancelWorkout">Discard workout</button>
   <div id="mframe">${frameHtml()}</div>
-  <div class="dock" id="dock" hidden><div class="dbar"><i id="dockbar"></i></div><div class="drow"><button data-a="timerAdj" data-d="-15">−15</button><div><span class="muted small">Rest</span><b id="docktime" class="num">0:00</b></div><button data-a="timerAdj" data-d="15">+15</button><button class="skip" data-a="timerSkip">Skip</button></div></div>`;
+  <div class="dock" id="dock" hidden><div class="dbar"><i id="dockbar"></i></div><div class="drow"><button data-a="timerAdj" data-d="-15">−15</button><div><span class="muted small" id="docklabel">Rest</span><b id="docktime" class="num">0:00</b></div><button data-a="timerAdj" data-d="15">+15</button><button class="skip" data-a="timerSkip">Skip</button></div></div>`;
 }
 
 function vHistory() {
@@ -766,17 +786,23 @@ function tick() {
   if (echoStale()) stopEcho();
   cardioTick();
   const w = S.active;
-  restAlert(w?.timer?.end || 0, 'Rest over', w ? `Back to ${w.title}.` : '');
+  const wu = wuRunning(w?.warmup) ? w.warmup : null;
+  restAlert(w?.timer?.end || wu?.end || 0, w?.timer ? 'Rest over' : 'Warm-up done', w ? `Back to ${w.title}.` : '');
   if (!w) return;
   const el = $('#elapsed') || $('#elapsed2'); if (el) el.textContent = clock((Date.now() - w.start) / 1000);
+  if (wu) {
+    if (Date.now() >= wu.end) { wu.done = wu.min * 60; save(); beep(); toast('Warm-up done. First lift.'); if (ui.view === 'workout') render(); }
+    else { const wl = $('#wuleft'); if (wl) wl.textContent = clock((wu.end - Date.now()) / 1000); }
+  }
   const dock = $('#dock'), t = w.timer;
   if (t && Date.now() >= t.end) { w.timer = null; save(); beep(); toast('Rest over. Go.'); setTimeout(autoListen, 700); }
   const mr = $('#mresttime'); if (mr && w.timer) mr.textContent = clock(Math.max(0, (w.timer.end - Date.now()) / 1000));
   if (!dock) return;
   if (!w.timer) { dock.hidden = true; return; }
   dock.hidden = false;
-  const left = (w.timer.end - Date.now()) / 1000;
+  const left = (w.timer.end - Date.now()) / 1000, ch = w.timer.change ? (w.timer.chEnd - Date.now()) / 1000 : 0;
   $('#docktime').textContent = clock(left);
+  const lab = $('#docklabel'); if (lab) lab.textContent = ch > 0 ? `Setup ${clock(ch)}, then rest` : 'Rest';
   $('#dockbar').style.width = Math.max(0, Math.min(100, left / w.timer.total * 100)) + '%';
 }
 let wake;
@@ -785,7 +811,7 @@ async function keepAwake() { try { if (((S.active && ui.view === 'workout') || (
 // ================= workout helpers =================
 function startWorkout(plan) {
   if (S.active && !confirm('A workout is already in progress. Replace it?')) return;
-  S.active = { id: uid(), title: plan.title, source: plan.source || 'custom', rationale: plan.rationale || '', ...(plan.deload ? { deload: true } : {}), start: Date.now(), checkin: JSON.parse(JSON.stringify(checkin())), exercises: JSON.parse(JSON.stringify(plan.exercises)), timer: null, planned: plan.exercises.length ? { sets: plan.exercises.reduce((a, e) => a + e.sets.length, 0), est: estMinutes(plan.exercises) } : null };
+  S.active = { id: uid(), title: plan.title, source: plan.source || 'custom', rationale: plan.rationale || '', ...(plan.deload ? { deload: true } : {}), start: Date.now(), checkin: JSON.parse(JSON.stringify(checkin())), exercises: JSON.parse(JSON.stringify(plan.exercises)), ...(plan.warmup ? { warmup: { ...plan.warmup } } : {}), timer: null, planned: plan.exercises.length ? { sets: plan.exercises.reduce((a, e) => a + e.sets.length, 0), est: estMinutes(plan.exercises) + (plan.warmup?.min || 0) } : null };
   ui.view = 'workout'; closeSheet(); save(); render(); keepAwake(); window.scrollTo(0, 0); allowAlerts();
 }
 const tplToPlan = t => ({ title: t.name, source: 'template', rationale: '', exercises: t.exercises.map(e => Object.assign(makeExercise(e.exId, +e.sets || 3, e.repRange || [8, 12], 2, e.restSec || 120), e.mantra ? { mantra: e.mantra } : {})) });
@@ -847,7 +873,7 @@ function historySheet(id) {
 
 function planSheet() {
   const p = ui.plan;
-  openSheet(`<div class="eyebrow">~${(p.exercises.length ? estMinutes(p.exercises) : 0) + (p.cardio?.min || 0)} min${p.exercises.length ? ` · ${p.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(p.title)}</h2>${p.rationale ? `<p class="muted">${esc(p.rationale)}</p>` : ''}${p.exercises.length ? planRows(p.exercises) : ''}${p.cardio ? cardioRow(p.cardio).replace('Then: ', p.exercises.length ? 'Then: ' : '') : ''}
+  openSheet(`<div class="eyebrow">~${planMin(p)} min${p.exercises.length ? ` · ${p.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(p.title)}</h2>${p.rationale ? `<p class="muted">${esc(p.rationale)}</p>` : ''}${p.exercises.length && p.warmup ? warmRow(p.warmup) : ''}${p.exercises.length ? planRows(p.exercises) : ''}${p.cardio ? cardioRow(p.cardio).replace('Then: ', p.exercises.length ? 'Then: ' : '') : ''}
   <button class="btn primary big" data-a="planStart">${p.exercises.length ? 'Start workout' : 'Start cardio'}</button><div class="row"><button class="btn ghost" data-a="planTpl">Save as template</button>${p.tplId ? `<button class="btn ghost" data-a="tplEdit" data-id="${p.tplId}">Edit</button><button class="btn ghost danger" data-a="tplDel" data-id="${p.tplId}">Delete</button>` : ''}</div>`);
 }
 
@@ -874,7 +900,7 @@ function exMenuSheet(ei) {
   const e = S.active.exercises[ei], ex = exById(e.exId);
   S.exInfo[e.exId] = S.exInfo[e.exId] || { note: '', avoid: false };
   const work = +(e.sets.find(s => +s.w > 0)?.w) || 0, bb = ex.load === 'bb';
-  const barW = barOf(e).w, wu = work ? warmups(work, bb) : [];
+  const barW = barOf(e).w, wu = work ? warmups(work, bb, e.ramp || 3) : [];
   const ser = exerciseSeries(e.exId);
   openSheet(`<div class="eyebrow">${MUSCLE_NAME[ex.primary]}${ex.secondary.length ? ' · ' + ex.secondary.map(m => MUSCLE_NAME[m]).join(', ') : ''}</div><h2>${esc(e.name)}</h2>
     ${wu.length ? `<div class="trow"><b>Warm-up ramp</b>${wu.map(s => `<span class="muted">${fmt(s.w)} × ${s.r}${bb ? ` — ${esc(plateCalc(s.w, barW).text)}` : ''}</span>`).join('')}</div>` : ''}
@@ -1034,8 +1060,11 @@ const A = {
     s.done = true; if (echo?.s === s) stopEcho();
     const nx = ex.sets[si + 1]; if (nx && !nx.done && nx.w === '') nx.w = s.w;
     if (best > 0 && mine > best + 0.01 && mine > sess) toast(`PR. Estimated 1RM ${Math.round(mine)} ${U()} on ${ex.name}.`, 3500);
-    const remaining = w.exercises.some(e => e.sets.some(x => !x.done));
-    w.timer = remaining ? { end: Date.now() + ex.restSec * 1000, total: ex.restSec } : null;
+    if (wuRunning(w.warmup)) w.warmup.done = Math.round((Date.now() - w.warmup.start) / 1000);
+    // Moving to another lift: plates off and on, walking over, its ramp sets. That time is added before the rest.
+    const nextEx = ex.sets.some(x => !x.done) ? null : w.exercises.find(e => e !== ex && e.sets.some(x => !x.done));
+    const change = nextEx ? changeover(ex, nextEx, e => barOf(e).w) : 0, now = Date.now();
+    w.timer = nextEx || ex.sets.some(x => !x.done) ? { end: now + (change + ex.restSec) * 1000, total: change + ex.restSec, ...(change ? { change, chEnd: now + change * 1000 } : {}) } : null;
     save(); render();
     if (S.ai.live === 'auto' && offTarget(ex, s) && !ex.live?.loading) askLive(ex, si);
   },
@@ -1047,15 +1076,18 @@ const A = {
   exMove(el) { const a = S.active.exercises, i = +el.dataset.ei, j = i + +el.dataset.d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; save(); closeSheet(); render(); },
   exRemove(el) { S.active.exercises.splice(+el.dataset.ei, 1); save(); closeSheet(); render(); },
   timerAdj(el) { const t = S.active?.timer; if (!t) return; t.end += +el.dataset.d * 1000; t.total = Math.max(t.total, (t.end - Date.now()) / 1000); save(); tick(); },
+  wuStart() { const k = S.active.warmup; k.start = Date.now(); k.end = k.start + k.min * 60000; save(); render(); },
+  wuDone() { const k = S.active.warmup; k.done = Math.round((Date.now() - (k.start || Date.now())) / 1000); save(); render(); },
+  wuSkip() { const k = S.active.warmup; k.skipped = true; save(); render(); },
   timerSkip() { ensureAudio(); if (S.active) { S.active.timer = null; save(); tick(); autoListen(); } },
   cancelWorkout() { if (!confirm('Discard this workout? Nothing from it will be saved.')) return; S.active = null; ui.view = null; save(); render(); },
   finish() {
     const w = S.active, undone = w.exercises.reduce((a, e) => a + e.sets.filter(s => !s.done).length, 0);
-    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(({ w, r, rir, rl, rr, said }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}), ...(said ? { mantra: said === 'skipped' ? 'skipped' : 'said' } : {}) })) })).filter(e => e.sets.length);
+    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.ramp ? { ramp: e.ramp } : {}), ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(({ w, r, rir, rl, rr, said, tone, felt, tries }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}), ...(said ? { mantra: said === 'skipped' ? 'skipped' : 'said' } : {}), ...(tone ? { tone } : {}), ...(felt ? { felt } : {}), ...(tries > 1 ? { tries } : {}) })) })).filter(e => e.sets.length);
     if (!exs.length) { if (confirm('Nothing logged. Discard this workout?')) { S.active = null; ui.view = null; save(); render(); } return; }
     if (undone && !confirm(`${undone} set${undone > 1 ? 's' : ''} not checked off. Finish anyway?`)) return;
     const prs = exs.map(e => { const from = bestE1rm(e.exId), to = Math.max(...e.sets.map(s => e1rm(s.w, s.r))); return from > 0 && to > from + 0.01 ? { name: e.name, from: Math.round(from), to: Math.round(to) } : null; }).filter(Boolean);
-    const fin = { id: w.id, title: (w.title || 'Workout').trim(), source: w.source, rationale: w.rationale, start: w.start, end: Date.now(), checkin: w.checkin, planned: w.planned, exercises: exs };
+    const fin = { id: w.id, title: (w.title || 'Workout').trim(), source: w.source, rationale: w.rationale, start: w.start, end: Date.now(), checkin: w.checkin, planned: w.planned, ...(w.warmup ? { warmup: wuLog(w.warmup) } : {}), exercises: exs };
     addWorkout(fin); S.active = null; ui.view = null; ui.tab = 'today'; wake?.release?.(); save(); render(); summarySheet(fin, prs);
   },
   // walks

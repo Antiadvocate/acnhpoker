@@ -80,8 +80,11 @@ Everything lives in one object, `S`, saved as JSON in localStorage under `hyper.
 data in a migration; their log is the whole value of the app.
 
 `S.workouts` items: `{ id, title, source ('coach'|'quick'|'template'|'custom'|'cardio'), rationale, start, end,
-checkin (snapshot), planned, exercises: [{ exId, name, repRange, rir, restSec, note, hint, plan, mantra,
+checkin (snapshot), planned, warmup?, exercises: [{ exId, name, repRange, rir, restSec, note, hint, plan, mantra, ramp,
 sets: [{ w, r, t, rir, rl, rr, done, said, img, mantra, tone, felt, tries }] }], post: { effort, tags, notes }, deload?, cardio? }`.
+`warmup` is the general warm-up as planned plus what happened (`done` seconds, `skipped`, or `unmarked`); `ramp` is
+how many ramp-up sets the lift asked for. `finish()` copies sets field by field: a new per-set field must be added
+there or it is lost when the workout is logged (this once dropped `tone`/`felt`/`tries`).
 `set.said` is the heard text, or `'skipped'`. `set.tone` is the measured voice of the line that passed (with the line's
 text), `set.felt` the owner's tag (`'felt'`/`'read'`) and `set.tries` how many checks it took; for cardio the same objects (with `felt` inside) are in `activeCardio.tones`, then
 `cardio.mantra.tones` once logged. Per-side reps `rl`/`rr`: the weaker side becomes `r`.
@@ -107,13 +110,20 @@ text), `set.felt` the owner's tag (`'felt'`/`'read'`) and `set.tries` how many c
   bonus session or walk, under 6 h sleep says walk); energy 1 and lifted yesterday (walk); deload week in progress
   or due (lighter week); otherwise the focus furthest behind.
 - `progression(exId, repRange)`: double progression against the last time the lift was done. `beat` (all top sets
-  at the top of the range or easy) adds one load step; `met` asks for one more rep per set; `short` holds or drops.
+  at the top of the range or easy) adds one load step; `met` asks for one more rep than the weakest set, on every
+  set; `short` holds or drops. **Targets are the same on every set** (the owner's rule): 5 then 7 reps means 6 on
+  both next time, not 6 then 8. Extra reps on one set feed the load decision and the RIR read, not the set shape. At
+  failure (average RIR under 1) the target is the weakest set, held.
 - `makeExercise(...)`: builds a planned lift with loads, hint text and warm-ups. **Weight guard:** a coach-supplied
   load above what the last session earned is held at the earned load (last load after a short session, last +
   one step after met/beat), and the hint says why.
 - `generateLocal(checkin)`: the offline "Quick build". Sizes the session from time, energy, sleep, the owner's real
   pace and completion rate, and the last session rating; picks staples first; avoids maxed-out and stalled lifts;
-  halves volume at RIR 3 during a deload.
+  halves volume at RIR 3 during a deload. Gives the first loaded compound 2 ramp sets and later ones 1.
+- Warm-ups: `warmups(work, isBarbell, n)` gives n (0–4) ramp-up sets at fixed percentages of the working load.
+  `changeover(from, to, bar)` estimates seconds between two lifts: plates off and on (both sides, only the plates
+  that differ when both use the same bar weight, about 6 s each), 30 s to set up a barbell (20 s otherwise), 45 s per
+  ramp set of the next lift, capped at 5 min. `estMinutes` counts sets plus rest, ramp sets, and a minute between lifts.
 - `trainingFlags()`: what a coach watching the log would notice, computed from data so no model has to:
   - `stalls`: a lift done 3+ times in 8 weeks (last within 3) with no better top set in its last 3 sessions.
   - `capped`: at the equipment's top load with sets past max(20, top of range + 5) reps.
@@ -167,7 +177,13 @@ wording still coming from the standing instructions.
   (ending above 130%) while a recovered big muscle is under half its target with 0 sets, the coach gets one retry
   with the numbers. Titles matching deload/lighter mark the plan `deload: true`.
 - `planToWorkout(j)`: turns the model's JSON into a workout (finds or creates exercises, clamps numbers, keeps
-  per-lift and per-set mantras, normalises cardio with `normCardio`).
+  per-lift and per-set mantras and `ramp`, normalises cardio with `normCardio` and the general warm-up with
+  `normWarmup`).
+- **Warm-ups:** the plan JSON has a top-level `warmup` (null, or a few easy minutes on a machine/outside and drills)
+  and a per-lift `ramp` (0–4). The principles paragraph tells the coach to decide them every time from conditions
+  (early, cold, heavy lower-body opener, stiffness or soreness, low energy, long sitting) and to count warm-up,
+  ramp sets and changeovers against the time available. Tested on DeepSeek: a cold 6 am legs day got an 8 min walk
+  plus drills and 3/2/0/0 ramp sets; a warm evening arm pump after a walk got none.
 - `dayCall(checkin)`: quick lift/cardio/rest answer (kept for the API; the Today screen uses `generateAI`).
 - `liveCoach(w, ei, si)`: set-by-set. Small prompt (instructions, playbook, equipment, check-in, this session,
   last time on this lift, the set just logged, the mantra before it and this session's earlier lines) so it is fast
@@ -271,6 +287,11 @@ with segments. Treadmill limits in equipment notes are hard ceilings. After card
 - `save()` writes now, `saveSoon()` debounces.
 - The mantra frame and cardio frame paint separately (`paintFrame`, `paintCframe`) so the clock and meter do not
   re-render the page.
+- **Workout timer:** `S.active.timer = { end, total, change?, chEnd? }`. After a set the rest is the lift's
+  `restSec`; after the last set of a lift, `changeover()` seconds come first (the dock reads "Setup m:ss, then
+  rest") and the lift's rest follows. A coach-planned warm-up shows as a card at the top of the workout with its own
+  clock (`wuStart`/`wuDone`/`wuSkip`, ended by `tick()`); the first logged set closes a running warm-up. Ramp sets
+  show as a "Warm up:" line on the lift until its first set is done.
 - Escape all user and model text with `esc()` before putting it in HTML.
 
 ## Service worker and updates
