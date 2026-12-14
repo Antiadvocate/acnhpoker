@@ -9,6 +9,12 @@ export const dayKey = (d = new Date()) => {
   d = new Date(d);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+// The week is rolling, in whole days: today and the 6 days before it. A session counts until its 7th day is over,
+// whatever hour you look, and there are no Mondays: hypertrophy tracks sets per muscle over the last 7 days, not
+// over a calendar week. dayStart(t, n) is midnight n days before t's day (n = -1: tomorrow), safe across DST.
+export function dayStart(t = Date.now(), back = 0) { const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - back); return +d; }
+// Start of the rolling week k weeks back (0 = this one); week k runs to weekFrom(k - 1).
+export const weekFrom = (k = 0, now = Date.now()) => dayStart(now, 6 + 7 * k);
 export const fmt = n => (n == null || n === '' || isNaN(n)) ? '' : String(Math.round(+n * 100) / 100);
 
 function defaults() {
@@ -155,6 +161,13 @@ export function lastHit(muscle) {
     if (n >= 2) return ws[i].start;
   }
   return 0;
+}
+
+// Sessions in the window that gave this muscle at least 2 sets (helper work counting half): how often it was trained.
+export function muscleHits(since, until = Infinity) {
+  const out = {};
+  for (const w of lifts()) { if (w.start < since || w.start >= until) continue; const m = workoutMuscles(w); for (const k in m) if (m[k] >= 2) out[k] = (out[k] || 0) + 1; }
+  return out;
 }
 
 export function targets() {

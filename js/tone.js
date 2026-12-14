@@ -175,6 +175,7 @@ export function toneLog() {
   for (const w of [...S.workouts, S.active].filter(Boolean)) {
     for (const e of w.exercises || []) for (const s of e.sets || []) if (s.tone) out.push({ ...s.tone, felt: s.felt || null, tries: s.tries || 1 });
     for (const t of w.cardio?.mantra?.tones || []) if (t.hnr != null) out.push(t);
+    for (const t of w.warmup?.mantra?.tones || w.warmup?.tm?.tones || []) if (t.hnr != null) out.push(t); // logged, or the warm-up running now
   }
   for (const t of S.activeCardio?.tones || []) if (t.hnr != null) out.push(t);
   return out.sort((a, b) => a.at - b.at);

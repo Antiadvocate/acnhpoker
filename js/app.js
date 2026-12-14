@@ -1,6 +1,6 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
-import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps, setMuscles } from './store.js';
-import { recommend, generateLocal, makeExercise, estMinutes, plateCalc, warmups, changeover, progression, liveAdjust, offTarget } from './engine.js';
+import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, dayStart, weekFrom, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps, setMuscles } from './store.js';
+import { recommend, weekPace, generateLocal, makeExercise, estMinutes, plateCalc, warmups, changeover, progression, liveAdjust, offTarget } from './engine.js';
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, initCharts } from './charts.js';
@@ -133,21 +133,22 @@ function rings(items, size = 128) {
     return `<circle class="${it.cls} trk" cx="${c}" cy="${c}" r="${r}" stroke-width="${sw}"/>${p > 0.005 ? `<circle class="${it.cls}" cx="${c}" cy="${c}" r="${r}" stroke-width="${sw}" stroke-linecap="round" stroke-dasharray="${(p * L).toFixed(1)} ${L.toFixed(1)}" transform="rotate(-90 ${c} ${c})"/>` : ''}`;
   }).join('')}</svg>`;
 }
-// The week at a glance: lifts against the goal, weekly sets against target, average sleep, and the last 7 days.
+// The rolling week at a glance (today and the 6 days before): lifts against the goal, sets against target, average
+// sleep, and the 7 days themselves.
 function hero() {
-  const now = Date.now(), goal = +S.profile.daysPerWeek || 3, n = lifts().filter(w => w.start > now - 7 * DAY).length;
-  const vol = muscleVolume(now - 7 * DAY), T = targets();
+  const now = Date.now(), { n, goal } = weekPace(now);
+  const vol = muscleVolume(weekFrom()), T = targets();
   const got = Math.round(MUSCLES.reduce((a, m) => a + Math.min(vol[m.id] || 0, T[m.id]), 0)), want = MUSCLES.reduce((a, m) => a + T[m.id], 0);
-  const sl = S.sleepLog.filter(x => x.date >= dayKey(now - 7 * DAY)), avg = sl.length ? Math.round(sl.reduce((a, x) => a + x.hours, 0) / sl.length * 10) / 10 : 0;
+  const sl = S.sleepLog.filter(x => x.date >= dayKey(weekFrom())), avg = sl.length ? Math.round(sl.reduce((a, x) => a + x.hours, 0) / sl.length * 10) / 10 : 0;
   const days = [];
   for (let i = 6; i >= 0; i--) {
-    const d = new Date(now - i * DAY), k = dayKey(d), ws = S.workouts.filter(w => dayKey(w.start) === k);
+    const d = new Date(dayStart(now, i)), k = dayKey(d), ws = S.workouts.filter(w => dayKey(w.start) === k);
     const kind = ws.some(w => w.exercises?.length) ? 'lift' : ws.some(w => w.cardio) ? 'walk' : '';
     days.push(`<div class="day ${kind} ${i === 0 ? 'now' : ''}"><i></i><span>${d.toLocaleDateString('en-US', { weekday: 'narrow' })}</span></div>`);
   }
   const stat = (cls, label, v, sub) => `<div class="hstat"><span>${label}</span><b class="num ${cls}">${v}<small>${sub}</small></b></div>`;
-  return `<section class="hero"><div class="hrow">${rings([{ cls: 'c1', pct: n / goal, label: `${n} of ${goal} lifts` }, { cls: 'c3', pct: got / want, label: `${got} of ${want} weekly sets` }, { cls: 'c2', pct: avg / 8, label: `${avg || 'no'} hours average sleep` }])}
-    <div class="hstats">${stat('c1', 'Lifts this week', n, `/${goal}`)}${stat('c3', 'Sets on target', got, `/${want}`)}${stat('c2', 'Sleep, 7-day', avg ? fmt(avg) : '–', avg ? ' h' : '')}</div></div>
+  return `<section class="hero"><div class="hrow">${rings([{ cls: 'c1', pct: n / goal, label: `${n} of ${goal} lifts` }, { cls: 'c3', pct: got / want, label: `${got} of ${want} sets in the last 7 days` }, { cls: 'c2', pct: avg / 8, label: `${avg || 'no'} hours average sleep` }])}
+    <div class="hstats">${stat('c1', 'Lifts, 7 days', n, `/${goal}`)}${stat('c3', 'Sets on target', got, `/${want}`)}${stat('c2', 'Sleep, 7-day', avg ? fmt(avg) : '–', avg ? ' h' : '')}</div></div>
     <div class="days">${days.join('')}</div></section>`;
 }
 
@@ -171,7 +172,7 @@ function planRows(exs) {
 }
 
 const wuWhat = k => [k.where, `${k.min} min`, k.incline && `${k.incline}% incline`, k.speed && `${k.speed} mph`].filter(Boolean).join(' · ');
-const warmRow = k => `<div class="crow"><b>First: ${esc(k.name)}</b><span class="muted small">${esc(wuWhat(k))}${k.note ? ' · ' + esc(k.note) : ''}</span></div>`;
+const warmRow = k => `<div class="crow"><b>First: ${esc(k.name)}</b><span class="muted small">${esc(wuWhat(k))}${k.note ? ' · ' + esc(k.note) : ''}${k.mantras?.length ? ` · ${k.mantras.length} mantra lines` : ''}</span></div>`;
 const planMin = p => (p.exercises.length ? estMinutes(p.exercises) : 0) + (p.exercises.length && p.warmup ? p.warmup.min : 0) + (p.cardio?.min || 0);
 // Food typed in on Today: kept per day (the latest numbers win) so the coach can read eating against training.
 const LAST_ATE = [[0, 'Just now'], [1, '1 h ago'], [2, '2 h'], [3, '3 h'], [4, '4 h+'], ['fasted', 'Not yet today']];
@@ -313,7 +314,9 @@ function frameHtml() {
     ${m.phase === 'listening' ? `<div class="meter"><i id="mlevelf"></i></div>` : ''}
     <div class="row">${/miss|error/.test(m.phase) ? btn('mantraGo', 'Again', 'primary') + btn('mantraSkip', 'Skip', 'ghost') : /ok|rest/.test(m.phase) ? '' : btn('mantraCancel', 'Not yet', 'ghost') + btn('mantraSkip', 'Skip', 'ghost')}</div></div>${m.phase === 'rest' ? restStrip(m, s) : ''}</div>`;
 }
-function paintFrame() { const el = $('#mframe'); if (el) el.innerHTML = frameHtml(); document.body.classList.toggle('lock', !!el?.innerHTML || $('#sheet').classList.contains('on')); }
+// The page underneath can't scroll while a mantra picture (a lift's, or the timed one) or a sheet covers it.
+const relock = () => document.body.classList.toggle('lock', [...document.querySelectorAll('#mframe, #cframe')].some(e => e.innerHTML.trim()) || $('#sheet').classList.contains('on'));
+function paintFrame() { const el = $('#mframe'); if (el) el.innerHTML = frameHtml(); relock(); }
 // Felt or read: once a line has passed, and while it replays through the set, the athlete tags it by ear.
 // The measured tone shows only after the tag, so the numbers can't steer what the ear says.
 const mantraSlot = (e, ei, si) => needsMantra(e, e.sets[si]) ? mantraBox(e, ei, si) : feltBox(e.sets[si], `data-ei="${ei}" data-si="${si}"`, 'felt');
@@ -392,6 +395,13 @@ function autoListen() {
 }
 
 // ================= live cardio: a running clock, intervals if planned, the mantra before each hard one =================
+// The timed mantra (a line every few seconds on a running clock, picture, echo, felt/read) runs in timed cardio and in
+// the general warm-up before the first lift, the same way in both. Never both at once: cardio can't start mid-workout.
+// tmc() is whichever is running: the cardio session, or the warm-up's mantra state (S.active.warmup.tm).
+const tmc = () => (S.activeCardio && !S.activeCardio.end ? S.activeCardio : null) || (wuRunning(S.active?.warmup) ? S.active.warmup.tm || null : null);
+const isWu = c => !!c && c === S.active?.warmup?.tm;
+const tmView = c => isWu(c) ? 'workout' : 'cardio';
+const tmRepaint = c => { if (isWu(c)) paintWu(); else if (ui.view === 'cardio') render(); };
 const CKIND = { walk: 'Incline walk', run: 'Run', row: 'Row', other: 'Cardio' };
 const cGap = () => +S.mantra.cardioGap || 45;
 const cElapsed = c => ((c.end || Date.now()) - c.start) / 1000;
@@ -400,7 +410,7 @@ const cLine = c => voiced(c.lines?.length ? c.lines[(c.said + c.skipped) % c.lin
 // Evidence for the line: every time it was said out loud and the set or interval followed.
 function saidCount() {
   let n = 0;
-  for (const w of [...S.workouts, S.active].filter(Boolean)) { for (const e of w.exercises || []) for (const s of e.sets || []) if (s.said && s.said !== 'skipped') n++; n += +w.cardio?.mantra?.said || 0; }
+  for (const w of [...S.workouts, S.active].filter(Boolean)) { for (const e of w.exercises || []) for (const s of e.sets || []) if (s.said && s.said !== 'skipped') n++; n += (+w.cardio?.mantra?.said || 0) + (+(w.warmup?.mantra?.said ?? w.warmup?.tm?.said) || 0); }
   return n + (+S.activeCardio?.said || 0);
 }
 const saidTxt = () => { const n = saidCount(); return n ? ` · said ${n} time${n > 1 ? 's' : ''} so far` : ''; };
@@ -462,35 +472,41 @@ function segCard(c) {
     <div class="segrow"><div><b class="segbig">${esc(sa.seg.label.toUpperCase())}</b><span class="segwhat">${esc(segWhat(sa.seg) || '')}</span></div><div class="segleft"><b id="segleft" class="num">${clock(sa.left)}</b><span class="muted small">left</span></div></div>
     ${sa.next ? `<span class="muted small">Next: ${esc(sa.next.label)}${segWhat(sa.next) ? ' · ' + esc(segWhat(sa.next)) : ''} · ${clock(sa.next.sec)}</span>` : '<span class="muted small">Last segment</span>'}</section>`;
 }
+// The timed mantra's box: countdown to the next line, the line, the tag for the last one, how often, Say it now.
+const lastTone = c => c?.tones?.length ? feltBox({ said: 1, felt: c.tones.at(-1).felt }, '', 'cfelt', c.tones.at(-1)) : '';
+function tmBox(c) {
+  const iv = hardList(c).length;
+  return `<div class="cnext"><span class="muted small" id="cnext">Next mantra soon</span><div class="meter"><i id="cbar"></i></div></div>
+    <p class="say">“${esc(cLine(c))}”</p><span class="muted small">${c.lines?.length ? `Line ${(c.said + c.skipped) % c.lines.length + 1} of ${c.lines.length} from the coach · ` : ''}Said ${c.said}${c.skipped ? ` · skipped ${c.skipped}` : ''}${S.mantra.echo ? ' · your voice replays in between' : ''}</span>
+    ${lastTone(c)}
+    ${iv ? `<span class="muted small">Comes up ${LEAD} s before each hard interval.</span>` : `<div class="field"><span>Mantra every</span>${chips('mantra.cardioGap', [[30, '0:30'], [45, '0:45'], [60, '1:00'], [90, '1:30'], [120, '2:00']], cGap())}</div>`}
+    <button class="btn wide" data-a="cardioNow">Say it now</button>`;
+}
 function vCardio() {
-  const c = S.activeCardio, m = S.mantra.on && cLine(c), t = c.plan, iv = hardList(c).length;
+  const c = S.activeCardio, m = S.mantra.on && cLine(c), t = c.plan;
   return `<header class="wtop"><button class="link" data-a="cardioBack">‹ Back</button><div class="wmeta"><span class="muted small">${esc(t?.name || CKIND[c.kind])}</span></div><button class="btn primary sm" data-a="cardioFinish">Finish</button></header>
   <div class="cclock"><b id="cel" class="num">${clock(cElapsed(c))}</b><span class="muted small">${t ? `of ${clock(t.min * 60)}${t.segs ? '' : ` · ${esc(cRx({ ...t, min: 0 }) || CKIND[c.kind])}`}` : `${CKIND[c.kind]} · in progress`}</span>${t?.note ? `<span class="muted small">${esc(t.note)}</span>` : ''}</div>
   <div id="segc">${segCard(c)}</div>
-  ${m ? `<section class="card"><div class="cnext"><span class="muted small" id="cnext">Next mantra soon</span><div class="meter"><i id="cbar"></i></div></div>
-    <p class="say">“${esc(cLine(c))}”</p><span class="muted small">${c.lines?.length ? `Line ${(c.said + c.skipped) % c.lines.length + 1} of ${c.lines.length} from the coach · ` : ''}Said ${c.said}${c.skipped ? ` · skipped ${c.skipped}` : ''}${S.mantra.echo ? ' · your voice replays in between' : ''}</span>
-    ${c.tones?.length ? feltBox({ said: 1, felt: c.tones.at(-1).felt }, '', 'cfelt', c.tones.at(-1)) : ''}
-    ${iv ? `<span class="muted small">Comes up ${LEAD} s before each hard interval.</span>` : `<div class="field"><span>Mantra every</span>${chips('mantra.cardioGap', [[30, '0:30'], [45, '0:45'], [60, '1:00'], [90, '1:30'], [120, '2:00']], cGap())}</div>`}
-    <button class="btn wide" data-a="cardioNow">Say it now</button></section>` : `<p class="muted small pad">${S.mantra.on ? 'No mantra for this session: set yours under You → Mantra, or build the session with the coach and it writes the lines.' : 'Mantras are off. Turn them on under You → Mantra.'}</p>`}
+  ${m ? `<section class="card">${tmBox(c)}</section>` : `<p class="muted small pad">${S.mantra.on ? 'No mantra for this session: set yours under You → Mantra, or build the session with the coach and it writes the lines.' : 'Mantras are off. Turn them on under You → Mantra.'}</p>`}
   <div class="field"><span>Type</span>${chips('activeCardio.kind', [['walk', 'Incline walk'], ['run', 'Run'], ['row', 'Row'], ['other', 'Other']], c.kind)}</div>
   <button class="btn ghost wide danger" data-a="cardioDiscard">Discard</button>
   <div id="cframe">${cframeHtml()}</div>`;
 }
 function cframeHtml() {
-  const m = ui.cm, c = S.activeCardio; if (!m || !c) return '';
-  const url = c.img ? photoUrl(c.img) : '', bg = url ? ` style="background-image:url('${url}')"` : '', sa = segAt(c, cElapsed(c));
+  const m = ui.cm, c = tmc(); if (!m || !c) return '';
+  const url = c.img ? photoUrl(c.img) : '', bg = url ? ` style="background-image:url('${url}')"` : '', wu = isWu(c) && S.active.warmup, sa = wu ? null : segAt(c, cElapsed(c));
   const status = { opening: '<span class="spin"></span> Opening mic…', listening: '<span class="dot"></span> Listening, go', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Keep going.', miss: `${m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything'} · listening again`, error: esc(m.err) }[m.phase];
   return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
-    <span class="muted small">${esc(c.plan?.name || CKIND[c.kind])} · <span id="cel2" class="num">${clock(cElapsed(c))}</span>${sa?.seg ? ` · ${esc(sa.seg.label)} <span id="segleft2" class="num">${clock(sa.left)}</span>` : ''}${saidTxt()}</span><p class="say">“${esc(c.line || cLine(c))}”</p><div class="mstat">${status}</div>
+    <span class="muted small">${wu ? `Warm-up · ${esc(wu.name)} · <span id="wuleft2" class="num">${clock(Math.max(0, (wu.end - Date.now()) / 1000))}</span> left` : `${esc(c.plan?.name || CKIND[c.kind])} · <span id="cel2" class="num">${clock(cElapsed(c))}</span>${sa?.seg ? ` · ${esc(sa.seg.label)} <span id="segleft2" class="num">${clock(sa.left)}</span>` : ''}`}${saidTxt()}</span><p class="say">“${esc(c.line || cLine(c))}”</p><div class="mstat">${status}</div>
     ${m.phase === 'listening' ? '<div class="meter"><i id="mlevelc"></i></div>' : ''}
     <div class="row">${m.phase === 'error' ? '<button class="btn primary" data-a="cardioAgain">Try again</button>' : ''}${m.phase === 'ok' ? '' : '<button class="btn ghost" data-a="cardioSkip">Skip</button>'}</div></div></div>`;
 }
-function paintCframe() { const el = $('#cframe'); if (el) el.innerHTML = cframeHtml(); document.body.classList.toggle('lock', !!el?.innerHTML || $('#sheet').classList.contains('on')); }
+function paintCframe() { const el = $('#cframe'); if (el) el.innerHTML = cframeHtml(); relock(); }
 // After a mantra is said or skipped: the next one is due before the next hard interval, or one interval on.
 function mantraDone(c) { if (c.curHk != null) c.hk = c.curHk; c.next = nextDue(c).at; }
 // The clock never stops: a mantra that isn't heard keeps listening, hands-free, until it is said or skipped.
 async function promptCardio() {
-  const c = S.activeCardio; if (!c || ui.cm || listening() || !S.mantra.on || !cLine(c)) return;
+  const c = tmc(); if (!c || ui.cm || ui.mg || listening() || !S.mantra.on || !cLine(c)) return;
   stopEcho(); ensureAudio(); c.line = cLine(c); c.tries = 0; c.curHk = hardList(c).length ? nextDue(c).k : null;
   ui.cm = { phase: 'opening' };
   if (S.mantra.imgs.length) { c.img = randomPhoto(); await loadPhoto(c.img); }
@@ -498,26 +514,27 @@ async function promptCardio() {
   cardioAttempt(c.id);
 }
 async function cardioAttempt(id) {
-  const set = (phase, x = {}) => { ui.cm = { phase, ...x }; paintCframe(); }, live = () => S.activeCardio?.id === id && ui.cm;
+  const set = (phase, x = {}) => { ui.cm = { phase, ...x }; paintCframe(); }, live = () => tmc()?.id === id && ui.cm, c = tmc();
   if (!live()) return;
   if (!S.ai.key) return set('error', { err: 'Add your OpenRouter key under You to check it by voice' });
   set('opening');
   try {
-    const clip = await record({ ctx: actx, words: wordCount(S.activeCardio.line || cLine(S.activeCardio)), onReady: () => { if (live() && ui.cm.phase === 'opening') { set('listening'); navigator.vibrate?.(30); } },
+    const clip = await record({ ctx: actx, words: wordCount(c.line || cLine(c)), onReady: () => { if (live() && ui.cm.phase === 'opening') { set('listening'); navigator.vibrate?.(30); } },
       onLevel: v => { const b = $('#mlevelc'); if (b) b.style.width = Math.round(v * 100) + '%'; } });
     if (!live()) return;
     let heard = '';
     if (clip) {
-      set('checking'); S.activeCardio.tries = (S.activeCardio.tries || 0) + 1; heard = await transcribe(clip); if (!live()) return;
-      if (matches(heard, S.activeCardio.line || cLine(S.activeCardio))) {
-        const c = S.activeCardio; c.said++; mantraDone(c); save(); navigator.vibrate?.(60);
+      set('checking'); c.tries = (c.tries || 0) + 1; heard = await transcribe(clip); if (!live()) return;
+      if (matches(heard, c.line || cLine(c))) {
+        c.said++; mantraDone(c); save(); navigator.vibrate?.(60);
         const tries = c.tries;
-        measureTone(clip, actx, c.line || cLine(c)).then(t => { if (!t || S.activeCardio !== c) return; (c.tones ||= []).push({ ...t, tries }); save(); if (ui.view === 'cardio' && !ui.cm) render(); });
+        // kept even if the warm-up ends while it is measured: it is still that warm-up's line
+        measureTone(clip, actx, c.line || cLine(c)).then(t => { if (!t || (c !== S.activeCardio && c !== S.active?.warmup?.tm)) return; (c.tones ||= []).push({ ...t, tries }); save(); if (!ui.cm) tmRepaint(c); });
         set('ok');
-        const first = S.mantra.echo ? startEcho(clip, () => S.activeCardio?.id !== id || !!S.activeCardio.end) : null;
+        const first = S.mantra.echo ? startEcho(clip, () => tmc()?.id !== id) : null;
         await holdThenFade(first, set, () => ui.cm?.phase === 'ok');
         if (ui.cm && /ok|fade/.test(ui.cm.phase)) ui.cm = null;
-        paintCframe(); if (ui.view === 'cardio') render(); return;
+        paintCframe(); tmRepaint(c); return;
       }
     }
     set('miss', { heard }); setTimeout(() => { if (live() && ui.cm.phase === 'miss') cardioAttempt(id); }, 1800);
@@ -525,16 +542,16 @@ async function cardioAttempt(id) {
 }
 // Leaving the app mid-session: lock-screen alerts for each segment change and each mantra, until the app is back.
 function cardioAway(hidden) {
-  const c = S.activeCardio;
+  const c = tmc(), wu = isWu(c) && S.active.warmup;
   if (hidden && c && ui.cm && !/ok|fade/.test(ui.cm.phase)) { cancelListen(); ui.cm = null; paintCframe(); } // the phone stops the mic in the background; ask afresh on return
-  if (!hidden || !c || c.end) return cardioAlerts([]);
-  const now = Date.now(), list = [], name = c.plan?.name || CKIND[c.kind];
+  if (!hidden || !c) return cardioAlerts([]);
+  const now = Date.now(), list = [], name = wu ? `Warm-up · ${wu.name}` : c.plan?.name || CKIND[c.kind];
   const s = cSegs(c);
   if (s) { let a = 0; for (const x of s) { const at = c.start + a * 1000; if (at > now + 1500) list.push({ at, title: `${x.label.toUpperCase()}${segWhat(x) ? ' · ' + segWhat(x) : ''}`, body: `${name} · ${clock(x.sec)}${x.hard ? ' · hard' : ''}` }); a += x.sec; } }
   if (S.mantra.on && cLine(c)) {
     const hs = hardList(c), line = c.line && ui.cm ? c.line : cLine(c), body = `${name} · “${line}” Tap to say it.`;
     if (hs.length) { for (let k = Math.max(0, nextDue(c, now).k ?? hs.length); k < hs.length; k++) list.push({ at: Math.max(now + 3000, c.start + Math.max(0, hs[k].start - LEAD) * 1000), title: 'Mantra time', body }); }
-    else { const first = Math.max(c.next || now, now + 3000); for (let i = 0; i < 12; i++) list.push({ at: first + i * cGap() * 1000, title: 'Mantra time', body }); }
+    else { const first = Math.max(c.next || now, now + 3000); for (let i = 0; i < 12; i++) { const at = first + i * cGap() * 1000; if (!wu || at < wu.end - WU_LAST) list.push({ at, title: 'Mantra time', body }); } }
   }
   cardioAlerts(list);
 }
@@ -553,26 +570,46 @@ function cardioTick() {
     }
   }
   if (c.plan && !c.hit && el >= c.plan.min * 60) { c.hit = true; save(); beep(); toast(`${clock(c.plan.min * 60)} done. Finish when you're ready.`, 4000); }
-  if (!S.mantra.on) return;
-  const n = $('#cnext'), bar = $('#cbar');
-  if (c.next == null) { if (n) n.textContent = 'No more hard intervals'; if (bar) bar.style.width = '100%'; return; }
+  tmTick(c);
+}
+// The timed mantra's clock: the countdown to the next line, and the prompt once it's due. A warm-up asks for no new
+// line in its last WU_LAST ms, so one never runs past its end.
+const WU_LAST = 10000;
+function tmTick(c) {
+  if (!S.mantra.on || !c) return;
+  const n = $('#cnext'), bar = $('#cbar'), wu = isWu(c) && S.active.warmup;
+  if (c.next == null || (wu && c.next >= wu.end - WU_LAST && !ui.cm)) { if (n) n.textContent = wu ? 'That was the last line of the warm-up' : 'No more hard intervals'; if (bar) bar.style.width = '100%'; return; }
   const left = (c.next - Date.now()) / 1000, span = hardList(c).length ? Math.max(30, LEAD + 20) : cGap();
   if (n) n.textContent = ui.cm ? 'Say it now' : `Next mantra in ${clock(Math.max(0, left))}${hardList(c).length ? ' · before the next hard interval' : ''}`;
   if (bar) bar.style.width = Math.max(0, Math.min(100, (1 - left / span) * 100)) + '%';
   if (left <= 0 && document.visibilityState !== 'visible' && c.chimed !== c.next) { c.chimed = c.next; beep(); }
-  if (left <= 0 && !ui.cm && ui.view === 'cardio' && document.visibilityState === 'visible' && !$('#sheet').classList.contains('on')) promptCardio();
+  if (left <= 0 && !ui.cm && ui.view === tmView(c) && document.visibilityState === 'visible' && !$('#sheet').classList.contains('on')) promptCardio();
 }
 
-// The general warm-up the coach planned before the first lift: its own short clock, no mantra, Done or Skip.
+// The general warm-up the coach planned before the first lift: its own short clock, Done or Skip, and the mantra on
+// that clock exactly as in timed cardio (the coach's warm-up lines, else the athlete's own; picture, echo, felt/read).
 const wuRunning = k => k && k.end && k.done == null && !k.skipped;
 function wuCard(w) {
   const k = w.warmup; if (!k) return '';
-  if (k.done != null || k.skipped) return `<p class="muted small pad">${k.skipped ? 'Warm-up skipped' : `Warm-up done · ${Math.max(1, Math.round(k.done / 60))} min`}</p>`;
-  const run = wuRunning(k);
+  if (k.done != null || k.skipped) {
+    const said = k.tm?.said, open = !w.exercises.some(e => e.sets.some(s => s.done)); // the last line can still be tagged until the first set
+    return `<p class="muted small pad">${k.skipped ? 'Warm-up skipped' : `Warm-up done · ${Math.max(1, Math.round(k.done / 60))} min`}${said ? ` · mantra said ${said}×` : ''}</p>${open && k.tm?.tones?.length ? `<div class="pad">${lastTone(k.tm)}</div>` : ''}`;
+  }
+  const run = wuRunning(k), m = S.mantra.on && run && k.tm;
   return `<section class="card wu"><div class="eyebrow acc">Warm-up first</div><div class="segrow"><div><b class="segbig">${esc(k.name)}</b><span class="segwhat">${esc(wuWhat(k))}</span></div>${run ? `<div class="segleft"><b id="wuleft" class="num">${clock(Math.max(0, (k.end - Date.now()) / 1000))}</b><span class="muted small">left</span></div>` : ''}</div>
-  ${k.note ? `<p class="note">${esc(k.note)}</p>` : ''}<div class="row">${run ? '<button class="btn primary sm" data-a="wuDone">Done</button>' : `<button class="btn primary sm" data-a="wuStart">Start ${k.min} min</button>`}<button class="btn sm" data-a="wuSkip">Skip</button></div></section>`;
+  ${k.note ? `<p class="note">${esc(k.note)}</p>` : ''}${!run && S.mantra.on ? `<p class="muted small">${k.mantras?.length ? `${k.mantras.length} mantra line${k.mantras.length > 1 ? 's' : ''} from the coach` : 'Your mantra'}, one every ${clock(cGap())} once it starts.</p>` : ''}
+  ${m ? tmBox(k.tm) : ''}<div class="row">${run ? '<button class="btn primary sm" data-a="wuDone">Done</button>' : `<button class="btn primary sm" data-a="wuStart">Start ${k.min} min</button>`}<button class="btn sm" data-a="wuSkip">Skip</button></div></section>`;
 }
-const wuLog = k => ({ name: k.name, min: k.min, ...(k.skipped ? { skipped: true } : k.done != null ? { done: k.done } : k.start ? { done: Math.round((Date.now() - k.start) / 1000) } : { unmarked: true }) });
+function paintWu() { const el = $('#wu'); if (el && S.active) el.innerHTML = wuCard(S.active); }
+// Ends the warm-up (Done, Skip, its clock running out, or the first set logged), and with it any line in progress.
+function wuEnd(k, how) {
+  if (ui.cm && isWu(tmc())) { cancelListen(); ui.cm = null; paintCframe(); }
+  if (how === 'skip') k.skipped = true;
+  else k.done = how === 'time' ? k.min * 60 : Math.round((Date.now() - (k.start || Date.now())) / 1000);
+  save();
+}
+const wuLog = k => ({ name: k.name, min: k.min, ...(k.mantras?.length ? { lines: k.mantras.length } : {}), ...(k.skipped ? { skipped: true } : k.done != null ? { done: k.done } : k.start ? { done: Math.round((Date.now() - k.start) / 1000) } : { unmarked: true }),
+  ...(k.tm && (k.tm.said || k.tm.skipped) ? { mantra: { said: k.tm.said, skipped: k.tm.skipped, ...(k.tm.tones?.length ? { tones: k.tm.tones } : {}) } } : {}) });
 // Ramp sets the coach asked for, with loads from the first working set; gone once the lift has started.
 function rampLine(e, ex) {
   if (!e.ramp || e.sets.some(s => s.done)) return '';
@@ -587,7 +624,7 @@ function vWorkout() {
   <div class="progress"><i style="width:${total ? done / total * 100 : 0}%"></i></div>
   <input class="title" data-bind="active.title" value="${esc(w.title)}" aria-label="Workout name">
   ${w.rationale ? `<p class="muted small pad">${esc(w.rationale)}</p>` : ''}
-  ${wuCard(w)}
+  <div id="wu">${wuCard(w)}</div>
   <div class="seg-row"><span class="muted small">Set-by-set coach${S.ai.key ? '' : ' (app math)'}</span><div class="seg">${[['off', 'Off'], ['button', 'On tap'], ['auto', 'Auto']].map(([v, l]) => `<button class="${S.ai.live === v ? 'on' : ''}" data-a="set" data-path="ai.live" data-val="${v}">${l}</button>`).join('')}</div></div>
   ${w.exercises.map((e, ei) => {
     const ex = exById(e.exId), lp = lastPerf(e.exId), allDone = e.sets.every(x => x.done), cur = ei === curEi ? e.sets.findIndex(x => !x.done) : -1;
@@ -610,7 +647,7 @@ function vWorkout() {
   }).join('')}
   <button class="btn wide" data-a="pickOpen" data-mode="add">+ Add exercise</button>
   <button class="btn ghost wide danger" data-a="cancelWorkout">Discard workout</button>
-  <div id="mframe">${frameHtml()}</div>
+  <div id="mframe">${frameHtml()}</div><div id="cframe">${cframeHtml()}</div>
   <div class="dock" id="dock" hidden><div class="dbar"><i id="dockbar"></i></div><div class="drow"><button data-a="timerAdj" data-d="-15">−15</button><div><span class="muted small" id="docklabel">Rest</span><b id="docktime" class="num">0:00</b></div><button data-a="timerAdj" data-d="15">+15</button><button class="skip" data-a="timerSkip">Skip</button></div></div>`;
 }
 
@@ -626,10 +663,10 @@ function vHistory() {
 }
 
 function vProgress() {
-  const now = Date.now(), vol = muscleVolume(now - 7 * DAY), T = targets();
-  const l7 = lifts().filter(w => w.start > now - 7 * DAY), l28 = lifts().filter(w => w.start > now - 28 * DAY).length;
+  const now = Date.now(), vol = muscleVolume(weekFrom()), T = targets();
+  const l7 = lifts().filter(w => w.start >= weekFrom()), l28 = lifts().filter(w => w.start >= dayStart(now, 27)).length;
   const sets7 = l7.reduce((a, w) => a + workoutStats(w).sets, 0);
-  const sl = S.sleepLog.filter(x => x.date >= dayKey(now - 7 * DAY)), slAvg = sl.length ? sl.reduce((a, x) => a + x.hours, 0) / sl.length : null;
+  const sl = S.sleepLog.filter(x => x.date >= dayKey(weekFrom())), slAvg = sl.length ? sl.reduce((a, x) => a + x.hours, 0) / sl.length : null;
   const tr = trainedExercises();
   if (!ui.trendEx || !tr.some(t => t.ex.id === ui.trendEx)) ui.trendEx = tr[0]?.ex.id || null;
   const series = ui.trendEx ? exerciseSeries(ui.trendEx) : [];
@@ -637,7 +674,7 @@ function vProgress() {
   const bw = S.body.slice(-90).map(b => ({ t: new Date(b.date + 'T12:00').getTime(), v: b.weight }));
   return `<header class="top"><h1>Progress</h1></header>
   <div class="tiles"><div class="tile"><span>Lifts, 7 days</span><b class="c1">${l7.length}<small>/${S.profile.daysPerWeek}</small></b></div><div class="tile"><span>Hard sets, 7 days</span><b class="c3">${sets7}</b></div><div class="tile"><span>Lifts, 28 days</span><b>${l28}</b></div><div class="tile"><span>Sleep, 7-day average</span><b class="c2">${slAvg ? fmt(Math.round(slAvg * 10) / 10) + '<small> h</small>' : '—'}</b></div></div>
-  <section class="card"><h2>Weekly sets per muscle</h2><p class="muted small">Last 7 days against your target. Secondary work counts half. The tick is the target.</p>
+  <section class="card"><h2>Sets per muscle, 7 days</h2><p class="muted small">Today and the 6 days before, against your target. Secondary work counts half. The tick is the target.</p>
     <div class="bars">${MUSCLES.map(m => { const v = vol[m.id] || 0, t = T[m.id]; return `<div class="bar ${v >= t ? 'hit' : ''}" title="${m.name}: ${fmt(v)} of ${t} sets"><span class="bl">${m.name}</span><div class="bt"><i style="width:${Math.min(100, v / max * 100)}%"></i><u style="left:${t / max * 100}%"></u></div><span class="bv">${fmt(v)}<small>/${t}</small></span></div>`; }).join('')}</div></section>
   <section class="card"><h2>Strength trend</h2>${tr.length ? `<select data-bind="ui.trendEx" data-render="1">${tr.map(t => `<option value="${t.ex.id}" ${t.ex.id === ui.trendEx ? 'selected' : ''}>${esc(t.ex.name)} (${t.n})</option>`).join('')}</select><p class="muted small">Estimated 1-rep max per session, ${U()}. For hypertrophy the line just needs to drift up.</p>${lineChart(series, { unit: U(), label: 'Estimated 1RM' })}` : '<div class="empty small">Log a few sessions and your lifts chart here.</div>'}</section>
   ${voiceCard()}
@@ -770,7 +807,7 @@ function render() {
   if (key === 'coach') { const c = $('#chat'); window.scrollTo(0, document.body.scrollHeight); c && (c.scrollTop = c.scrollHeight); }
   else window.scrollTo(0, same ? y : 0);
   hydratePhotos();
-  document.body.classList.toggle('lock', !!($('#mframe') || $('#cframe'))?.innerHTML.trim() || $('#sheet').classList.contains('on'));
+  relock();
   tick();
 }
 
@@ -791,8 +828,9 @@ function tick() {
   if (!w) return;
   const el = $('#elapsed') || $('#elapsed2'); if (el) el.textContent = clock((Date.now() - w.start) / 1000);
   if (wu) {
-    if (Date.now() >= wu.end) { wu.done = wu.min * 60; save(); beep(); toast('Warm-up done. First lift.'); if (ui.view === 'workout') render(); }
-    else { const wl = $('#wuleft'); if (wl) wl.textContent = clock((wu.end - Date.now()) / 1000); }
+    // time's up: end it, unless a line is being said or held right now (that one finishes first)
+    if (Date.now() >= wu.end) { if (!(ui.cm && /opening|listening|checking|ok|fade/.test(ui.cm.phase))) { wuEnd(wu, 'time'); beep(); toast('Warm-up done. First lift.'); if (ui.view === 'workout') render(); } }
+    else { for (const k of ['#wuleft', '#wuleft2']) { const e = $(k); if (e) e.textContent = clock((wu.end - Date.now()) / 1000); } tmTick(wu.tm); }
   }
   const dock = $('#dock'), t = w.timer;
   if (t && Date.now() >= t.end) { w.timer = null; save(); beep(); toast('Rest over. Go.'); setTimeout(autoListen, 700); }
@@ -965,7 +1003,7 @@ const A = {
   onboardDone() { if (+S.profile.bodyweight > 0) setBodyWeight(dayKey(), +S.profile.bodyweight); S.profile.onboarded = true; save(); render(); },
   closeSheet() { const v = ui.view === 'workout'; closeSheet(); if (v) render(); },
   resume() { ui.view = 'workout'; render(); keepAwake(); },
-  minimize() { cancelListen(); ui.mg = null; document.body.classList.remove('lock'); ui.view = null; render(); },
+  minimize() { cancelListen(); ui.mg = null; ui.cm = null; document.body.classList.remove('lock'); ui.view = null; render(); },
   buildQuick() { S.draft = generateLocal(checkin()); save(); render(); $('#draft')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
   async buildAI(el) {
     if (!S.ai.key) return keySheet();
@@ -1008,7 +1046,7 @@ const A = {
   equipDone() { for (const [id, i] of Object.entries(S.equipInfo)) if (!(+i.max > 0) && !(i.note || '').trim()) delete S.equipInfo[id]; save(); closeSheet(); render(); },
   mantraGo(el) { ensureAudio(); listenFor(+el.dataset.ei, +el.dataset.si); },
   felt(el) { const s = S.active?.exercises[el.dataset.ei]?.sets[el.dataset.si]; if (!s) return; s.felt = s.felt === el.dataset.v ? null : el.dataset.v; save(); paintMantra(+el.dataset.ei); },
-  cfelt(el) { const t = S.activeCardio?.tones?.at(-1); if (!t) return; t.felt = t.felt === el.dataset.v ? null : el.dataset.v; save(); render(); },
+  cfelt(el) { const c = tmc() || S.active?.warmup?.tm, t = c?.tones?.at(-1); if (!t) return; t.felt = t.felt === el.dataset.v ? null : el.dataset.v; save(); if (S.active?.warmup?.tm === c) paintWu(); else render(); },
   mantraCancel() { cancelListen(); ui.mg = null; S.active?.exercises.forEach((e, i) => paintMantra(i)); paintFrame(); },
   async mantraImgDel(el) { await removePhoto(el.dataset.id); render(); },
   mantraSkip(el) { cancelListen(); document.body.classList.remove('lock'); const s = S.active.exercises[el.dataset.ei].sets[el.dataset.si]; s.said = 'skipped'; ui.mg = null; save(); render(); },
@@ -1060,7 +1098,7 @@ const A = {
     s.done = true; if (echo?.s === s) stopEcho();
     const nx = ex.sets[si + 1]; if (nx && !nx.done && nx.w === '') nx.w = s.w;
     if (best > 0 && mine > best + 0.01 && mine > sess) toast(`PR. Estimated 1RM ${Math.round(mine)} ${U()} on ${ex.name}.`, 3500);
-    if (wuRunning(w.warmup)) w.warmup.done = Math.round((Date.now() - w.warmup.start) / 1000);
+    if (wuRunning(w.warmup)) wuEnd(w.warmup);
     // Moving to another lift: plates off and on, walking over, its ramp sets. That time is added before the rest.
     const nextEx = ex.sets.some(x => !x.done) ? null : w.exercises.find(e => e !== ex && e.sets.some(x => !x.done));
     const change = nextEx ? changeover(ex, nextEx, e => barOf(e).w) : 0, now = Date.now();
@@ -1076,17 +1114,19 @@ const A = {
   exMove(el) { const a = S.active.exercises, i = +el.dataset.ei, j = i + +el.dataset.d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; save(); closeSheet(); render(); },
   exRemove(el) { S.active.exercises.splice(+el.dataset.ei, 1); save(); closeSheet(); render(); },
   timerAdj(el) { const t = S.active?.timer; if (!t) return; t.end += +el.dataset.d * 1000; t.total = Math.max(t.total, (t.end - Date.now()) / 1000); save(); tick(); },
-  wuStart() { const k = S.active.warmup; k.start = Date.now(); k.end = k.start + k.min * 60000; save(); render(); },
-  wuDone() { const k = S.active.warmup; k.done = Math.round((Date.now() - (k.start || Date.now())) / 1000); save(); render(); },
-  wuSkip() { const k = S.active.warmup; k.skipped = true; save(); render(); },
+  // The first line is due at once, as in timed cardio; then one every cardioGap seconds.
+  wuStart() { ensureAudio(); const k = S.active.warmup; k.start = Date.now(); k.end = k.start + k.min * 60000; k.tm = { id: uid(), said: 0, skipped: 0, next: k.start, lines: k.mantras || [] }; save(); render(); allowAlerts(); },
+  wuDone() { wuEnd(S.active.warmup); render(); },
+  wuSkip() { wuEnd(S.active.warmup, 'skip'); render(); },
   timerSkip() { ensureAudio(); if (S.active) { S.active.timer = null; save(); tick(); autoListen(); } },
-  cancelWorkout() { if (!confirm('Discard this workout? Nothing from it will be saved.')) return; S.active = null; ui.view = null; save(); render(); },
+  cancelWorkout() { if (!confirm('Discard this workout? Nothing from it will be saved.')) return; if (ui.cm) { cancelListen(); ui.cm = null; } S.active = null; ui.view = null; save(); render(); },
   finish() {
     const w = S.active, undone = w.exercises.reduce((a, e) => a + e.sets.filter(s => !s.done).length, 0);
     const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.ramp ? { ramp: e.ramp } : {}), ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(({ w, r, rir, rl, rr, said, tone, felt, tries }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}), ...(said ? { mantra: said === 'skipped' ? 'skipped' : 'said' } : {}), ...(tone ? { tone } : {}), ...(felt ? { felt } : {}), ...(tries > 1 ? { tries } : {}) })) })).filter(e => e.sets.length);
     if (!exs.length) { if (confirm('Nothing logged. Discard this workout?')) { S.active = null; ui.view = null; save(); render(); } return; }
     if (undone && !confirm(`${undone} set${undone > 1 ? 's' : ''} not checked off. Finish anyway?`)) return;
     const prs = exs.map(e => { const from = bestE1rm(e.exId), to = Math.max(...e.sets.map(s => e1rm(s.w, s.r))); return from > 0 && to > from + 0.01 ? { name: e.name, from: Math.round(from), to: Math.round(to) } : null; }).filter(Boolean);
+    if (ui.cm) { cancelListen(); ui.cm = null; }
     const fin = { id: w.id, title: (w.title || 'Workout').trim(), source: w.source, rationale: w.rationale, start: w.start, end: Date.now(), checkin: w.checkin, planned: w.planned, ...(w.warmup ? { warmup: wuLog(w.warmup) } : {}), exercises: exs };
     addWorkout(fin); S.active = null; ui.view = null; ui.tab = 'today'; wake?.release?.(); save(); render(); summarySheet(fin, prs);
   },
@@ -1098,8 +1138,8 @@ const A = {
   cardioResume() { const c = S.activeCardio; if (c.end) return A.cardioFinish(); ensureAudio(); ui.view = 'cardio'; render(); keepAwake(); },
   cardioBack() { cancelListen(); ui.cm = null; ui.view = null; render(); },
   cardioNow() { ensureAudio(); promptCardio(); },
-  cardioAgain() { ensureAudio(); if (ui.cm && S.activeCardio) cardioAttempt(S.activeCardio.id); },
-  cardioSkip() { cancelListen(); const c = S.activeCardio; c.skipped++; mantraDone(c); ui.cm = null; save(); paintCframe(); render(); },
+  cardioAgain() { ensureAudio(); if (ui.cm && tmc()) cardioAttempt(tmc().id); },
+  cardioSkip() { cancelListen(); const c = tmc(); ui.cm = null; if (c) { c.skipped++; mantraDone(c); save(); } paintCframe(); if (c) tmRepaint(c); },
   cardioDiscard() { if (!confirm('Discard this session? Nothing from it will be saved.')) return; cancelListen(); stopEcho(); cardioAlerts([]); ui.cm = null; S.activeCardio = null; ui.view = null; save(); render(); },
   cardioFinish() {
     const c = S.activeCardio; cancelListen(); stopEcho(); cardioAlerts([]); ui.cm = null; c.end = c.end || Date.now(); c.done = progress(c); save();

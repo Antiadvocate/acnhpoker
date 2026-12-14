@@ -1,7 +1,7 @@
 // OpenRouter: model list, streaming chat, and the coach's view of your data.
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, guessMuscle, guessLoad } from './data.js';
-import { S, DAY, dayKey, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, targets, exerciseSeries, trainedExercises, latestWeight, capacity, lastPerf, loadCap, plateStock, maxBarLoad, sideGaps } from './store.js';
-import { makeExercise, estMinutes, needMap, increment, trainingFlags } from './engine.js';
+import { S, DAY, dayKey, weekFrom, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, muscleHits, targets, exerciseSeries, trainedExercises, latestWeight, capacity, lastPerf, loadCap, plateStock, maxBarLoad, sideGaps } from './store.js';
+import { makeExercise, estMinutes, needMap, increment, trainingFlags, weekPace } from './engine.js';
 import { nutritionView } from './nutrition.js';
 import { toneLog, toneVsUsual, feltVsRead } from './tone.js';
 
@@ -101,7 +101,7 @@ const exNote = id => (S.exInfo[id]?.note || '').trim().slice(0, 240);
 const avoided = () => Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid);
 
 // How the athlete said a session went (lifting or cardio), as typed after logging it.
-const wuTxt = w => { const k = w.warmup; return !k ? '' : `, warm-up (${k.name} ${k.min} min planned) ${k.skipped ? 'skipped' : k.unmarked ? 'not marked done or skipped' : `done, ${Math.max(1, Math.round(k.done / 60))} min`}`; };
+const wuTxt = w => { const k = w.warmup, m = k?.mantra; return !k ? '' : `, warm-up (${k.name} ${k.min} min planned) ${k.skipped ? 'skipped' : k.unmarked ? 'not marked done or skipped' : `done, ${Math.max(1, Math.round(k.done / 60))} min`}${m ? `, mantra said ${m.said}x${m.skipped ? `, skipped ${m.skipped}` : ''}` : ''}`; };
 const rampTxt = e => e.ramp ? ` {${e.ramp} ramp set${e.ramp > 1 ? 's' : ''} first}` : '';
 const postTxt = w => w.post && (w.post.effort || w.post.tags?.length || w.post.notes) ? ` || POST-SESSION: ${[w.post.effort && `felt ${({ easy: 'too easy', right: 'about right', hard: 'hard', crushed: 'crushed' })[w.post.effort]}`, w.post.tags?.length && `conditions: ${w.post.tags.join(', ')}`, w.post.notes && `notes: "${w.post.notes.slice(0, 600)}"`].filter(Boolean).join('; ')}` : '';
 // What the athlete typed in as eaten so far today (Today check-in), for how fed they are going in.
@@ -131,6 +131,7 @@ export function mantraTxt() {
   const now = Date.now(), log = toneLog(), rows = [];
   const ws = [...S.workouts, S.active].filter(w => w && w.start > now - 28 * DAY);
   for (const w of ws) {
+    for (const t of w.warmup?.mantra?.tones || w.warmup?.tm?.tones || []) rows.push({ w, t, felt: t.felt, tries: t.tries, cardio: true, wu: true }); // the warm-up's lines come before the first set
     for (const e of w.exercises || []) e.sets.forEach((s, si) => { if (s.said) rows.push({ w, e, s, si, t: s.tone, felt: s.felt, tries: s.tries }); });
     for (const t of w.cardio?.mantra?.tones || []) rows.push({ w, t, felt: t.felt, tries: t.tries, cardio: true });
   }
@@ -138,7 +139,7 @@ export function mantraTxt() {
   const said = rows.filter(r => r.cardio || r.s.said !== 'skipped'), n = f => said.filter(r => (r.felt || null) === f).length;
   const hit = r => !r.cardio && r.s.done && +r.s.r > 0 ? +r.s.r >= (+r.s.t || r.e.repRange[0]) : null;
   const after = list => { const h = list.map(hit).filter(x => x != null); return h.length ? `${Math.round(100 * h.filter(Boolean).length / h.length)}% of ${h.length} sets reached the rep target` : 'no finished sets'; };
-  const L = [`MANTRAS (last 28 days). Before each set, and at intervals in timed cardio, the athlete says a line out loud and the phone has to hear it. Computed by the app from their voice: TONE is the sound itself (clarity, harmonics, steadiness, how sustained); CONFIDENCE is the delivery cues research ties to sounding sure and committed (pitch falling at the end, a quick start after the cue, pace, lower pitch with range, loudness swing). Both are 0-100 against the athlete's own usual on the same microphone, 50 = usual, and both are an experiment. FELT/READ is the athlete's own ear, tagged while their voice played back, and it outranks both scores. Read this like a coach who heard every line: which lines landed and which were only read, whether the sets after them went differently, and what it says about where their head is today and over the weeks. Let it shape the lines you write next (what they say still follows the athlete's standing instructions), and name what you notice when it matters.`];
+  const L = [`MANTRAS (last 28 days). Before each set, and at intervals in timed cardio and in the warm-up before lifting, the athlete says a line out loud and the phone has to hear it. Computed by the app from their voice: TONE is the sound itself (clarity, harmonics, steadiness, how sustained); CONFIDENCE is the delivery cues research ties to sounding sure and committed (pitch falling at the end, a quick start after the cue, pace, lower pitch with range, loudness swing). Both are 0-100 against the athlete's own usual on the same microphone, 50 = usual, and both are an experiment. FELT/READ is the athlete's own ear, tagged while their voice played back, and it outranks both scores. Read this like a coach who heard every line: which lines landed and which were only read, whether the sets after them went differently, and what it says about where their head is today and over the weeks. Let it shape the lines you write next (what they say still follows the athlete's standing instructions), and name what you notice when it matters.`];
   L.push(`- Said ${said.length}, skipped ${rows.length - said.length}. Tagged: ${n('felt')} felt, ${n('read')} read, ${n(null)} untagged.`);
   if (n('felt') || n('read')) L.push(`- Sets after FELT lines: ${after(said.filter(r => r.felt === 'felt'))}; after READ lines: ${after(said.filter(r => r.felt === 'read'))}; after untagged: ${after(said.filter(r => !r.felt))}.`);
   const scored = said.filter(r => r.t).map(r => ({ r, u: toneVsUsual(r.t, log) })).filter(x => x.u.index != null);
@@ -154,18 +155,18 @@ export function mantraTxt() {
     return `${dayTxt(w.start)} ${w.title}: tone ${m('index')}, confidence ${m('conf')}, ${xs.filter(x => x.r.felt === 'felt').length} felt / ${xs.filter(x => x.r.felt === 'read').length} read of ${xs.length}`;
   }).filter(Boolean);
   if (per.length) L.push(`- Per session: ${per.join(' | ')}`);
-  L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${(r.s.mantra || r.e.mantra || '').slice(0, 120)}"` : `"${(r.t?.line || r.s?.said || '').slice(0, 120)}" — ${lineTxt(r.t, r.felt, r.tries, log)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
+  L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.wu ? `${r.w.title}, warm-up` : r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${(r.s.mantra || r.e.mantra || '').slice(0, 120)}"` : `"${(r.t?.line || r.s?.said || '').slice(0, 120)}" — ${lineTxt(r.t, r.felt, r.tries, log)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
   return L.join('\n');
 }
 
 export function buildContext(checkin) {
   const p = S.profile, now = Date.now(), u = p.units;
-  const vol = muscleVolume(now - 7 * DAY), prev = muscleVolume(now - 14 * DAY, now - 7 * DAY), T = targets(), nm = needMap(checkin || {});
+  const vol = muscleVolume(weekFrom()), prev = muscleVolume(weekFrom(1), weekFrom()), hits = muscleHits(weekFrom()), T = targets(), nm = needMap(checkin || {}), pace = weekPace(now);
   const ws = S.workouts.slice(-10);
   const d = new Date();
   const L = [];
   L.push(`NOW: ${d.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' })}, ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`);
-  L.push(`ATHLETE: goal hypertrophy; experience ${p.experience}; lifts ${p.daysPerWeek} days/week (can push to 5; other days incline treadmill walk); usual session ${p.sessionMin} min; bodyweight ${latestWeight() ?? 'unknown'} ${u}${p.age ? `; age ${p.age}` : ''}; units ${u}.`);
+  L.push(`ATHLETE: goal hypertrophy; experience ${p.experience}; lifting target ${p.daysPerWeek} sessions in any 7 days (can push to 5; other days incline treadmill walk); usual session ${p.sessionMin} min; bodyweight ${latestWeight() ?? 'unknown'} ${u}${p.age ? `; age ${p.age}` : ''}; units ${u}.`);
   if (p.notes) L.push(`BODY NOTES / CONSTRAINTS (respect these): ${p.notes}`);
   if (playbook()) L.push(`COACHING PLAYBOOK FOR THIS ATHLETE'S BODY (standing rules distilled from their history and edited by the athlete; follow every rule unless today's note says otherwise):\n${playbook()}`);
   const ln = Object.keys(S.exInfo).filter(id => exNote(id) && !S.exInfo[id].avoid);
@@ -173,8 +174,9 @@ export function buildContext(checkin) {
   if (avoided().length) L.push(`RULED OUT BY THE ATHLETE (never prescribe these): ${avoided().map(id => exById(id).name + (exNote(id) ? ` (${exNote(id)})` : '')).join('; ')}`);
   L.push(`EQUIPMENT (home garage gym, nothing else exists; bracketed limits and notes are hard constraints): ${equipmentTxt()}`);
   if (checkin) L.push(`TODAY'S CHECK-IN: energy ${checkin.energy}/5; sleep ${checkin.sleep ?? '?'} h; time available ${checkin.time} min; requested focus ${checkin.focus || 'auto'}; eaten so far today (typed in by the athlete): ${foodTxt(checkin.food) || 'not entered'}${checkin.sore?.length ? `; sore: ${checkin.sore.map(m => MUSCLE_NAME[m]).join(', ')}` : ''}.${(checkin.note || '').trim() ? ` ATHLETE'S NOTE FOR TODAY (act on it): "${checkin.note.trim().slice(0, 500)}"` : ''}`);
-  L.push('WEEKLY SETS PER MUSCLE (last 7d / prior 7d / target; hours since last trained):');
-  L.push(MUSCLES.map(m => `${m.name} ${fmt(vol[m.id] || 0)}/${fmt(prev[m.id] || 0)}/${T[m.id]} (${nm[m.id].hrs > 900 ? 'never' : Math.round(nm[m.id].hrs) + 'h'})`).join('; '));
+  L.push(`THE WEEK IS ROLLING (computed by the app): "last 7 days" below means today and the 6 days before it, not a calendar week; there are no fixed training days. LIFTING SESSIONS: ${pace.txt}.${pace.opens ? ` Target met; ${pace.opensTxt}` : ''}`);
+  L.push('SETS PER MUSCLE (last 7 days / the 7 days before / target; sessions in the last 7 days that trained it with 2+ sets; hours since last trained):');
+  L.push(MUSCLES.map(m => `${m.name} ${fmt(vol[m.id] || 0)}/${fmt(prev[m.id] || 0)}/${T[m.id]} (${hits[m.id] || 0}x, ${nm[m.id].hrs > 900 ? 'never' : Math.round(nm[m.id].hrs) + 'h'})`).join('; '));
   if (ws.length) {
     L.push(`RECENT SESSIONS (oldest first; Rx = what the app prescribed, then what was actually done as weight x reps @RIR, ${u}):`);
     for (const w of ws) {
@@ -198,7 +200,7 @@ export function buildContext(checkin) {
   if (sg.length) L.push(`LEFT vs RIGHT (lifts logged per side, shown above as (Lx/Ry); the counted reps are the lower side; average reps per set recently): ${sg.map(g => `${g.name} L ${g.l} / R ${g.r} over ${g.n} sets`).join('; ')}. Let the weaker side set the load and rep target, start with it, and never add volume to the stronger side to match.`);
   const body = S.body.slice(-30);
   if (body.length > 1) L.push(`BODYWEIGHT: ${body[0].weight}→${body[body.length - 1].weight} ${u} (${body[0].date} to ${body[body.length - 1].date})`);
-  const sl = S.sleepLog.filter(x => x.date >= dayKey(now - 7 * DAY));
+  const sl = S.sleepLog.filter(x => x.date >= dayKey(weekFrom()));
   if (sl.length) L.push(`SLEEP 7d avg: ${fmt(sl.reduce((a, x) => a + x.hours, 0) / sl.length)} h (${sl.length} nights)`);
   const vt = S.vitals.filter(x => x.date >= dayKey(now - 30 * DAY));
   if (vt.length >= 5) {
@@ -234,8 +236,9 @@ const TONE = {
   gentle: 'Tone: calm and encouraging, still specific and honest.',
 };
 const SCHEMA_EX = '{"title": string, "rationale": string (2 sentences max, why this session today), "exercises": [{"name": string, "sets": int, "reps": [low, high], "rir": int 0-4, "rest_sec": int, "weight": number|null (working load from their history, null if unknown), "note": string (one short cue or empty), "mantra": string|null (line said out loud before every set of this lift; null uses their default), "set_mantras": [string|null]|null (one per set, overrides the lift mantra for that set), "muscle": one of chest|back|shoulders|biceps|triceps|quads|hamstrings|glutes|calves|abs (the main muscle it trains), "also": [muscle] (other muscles it works substantially, from the same list; [] if none), "ramp": int 0-4 (lighter ramp-up sets of this lift before its first working set; the app works out the loads)}]';
-const WARMUP = '"warmup": null | {"name": string (e.g. "Easy incline walk", "Rower, easy", "Hip and shoulder prep"), "where": string (e.g. "treadmill", "outside", "rower", "floor"), "minutes": int, "incline": number|null, "speed": number|null (mph), "note": string (how easy, and any drills after it, e.g. "conversational pace, then 10 bodyweight squats and 10 band pull-aparts")} (general warm-up before the first lift; null when the session does not need one)';
-const schema = () => `${SCHEMA_EX}, ${WARMUP}, "cardio": null | ${cardioSchema()} (cardio to do after the lifting, or the whole session when exercises is empty)}`;
+// The general warm-up runs on its own clock with the mantra every few seconds, like timed cardio, so it carries lines too.
+const WARMUP = () => `"warmup": null | {"name": string (e.g. "Easy incline walk", "Rower, easy", "Hip and shoulder prep"), "where": string (e.g. "treadmill", "outside", "rower", "floor"), "minutes": int, "incline": number|null, "speed": number|null (mph), "note": string (how easy, and any drills after it, e.g. "conversational pace, then 10 bodyweight squats and 10 band pull-aparts")${S.mantra.on ? `, "mantras": [string] (lines said out loud during the warm-up, in order, one every ${mGap()} seconds starting at the first second, about minutes×60÷${mGap()} lines; they repeat after the last)` : ''}} (general warm-up before the first lift; null when the session does not need one)`;
+const schema = () => `${SCHEMA_EX}, ${WARMUP()}, "cardio": null | ${cardioSchema()} (cardio to do after the lifting, or the whole session when exercises is empty)}`;
 
 const KINDS = ['walk', 'run', 'row', 'other'];
 const mGap = () => +S.mantra.cardioGap || 45;
@@ -266,8 +269,9 @@ export function normCardio(c) {
 // The general warm-up before the first lift: a few easy minutes on a machine or outside, or drills.
 export function normWarmup(x) {
   if (!x || typeof x !== 'object' || !(x.name || x.note)) return null;
+  const lines = Array.isArray(x.mantras) ? x.mantras.filter(t => typeof t === 'string' && t.trim()).map(t => t.trim().slice(0, 120)).slice(0, 30) : [];
   return { name: String(x.name || 'Warm-up').slice(0, 60), where: String(x.where || '').slice(0, 40), min: clamp(x.minutes, 1, 20, 5),
-    incline: +x.incline > 0 ? +x.incline : '', speed: +x.speed > 0 ? +x.speed : '', note: String(x.note || '').slice(0, 200) };
+    incline: +x.incline > 0 ? +x.incline : '', speed: +x.speed > 0 ? +x.speed : '', note: String(x.note || '').slice(0, 200), ...(lines.length ? { mantras: lines } : {}) };
 }
 
 export function systemPrompt(checkin) {
@@ -275,7 +279,7 @@ export function systemPrompt(checkin) {
 Principles: muscle growth first. Roughly 10–20 hard sets per muscle per week, each muscle about twice a week, most sets 0–3 reps from failure, 5–30 reps with compounds mostly 6–12 and isolations 10–20, progressive overload via double progression, favour movements loaded in the stretched position, cut junk volume. Calibrate to demonstrated capacity, not to the plan: compare each Rx with what was actually done. Where they beat it or left reps in the tank, the prescription was too easy, so raise it; where they fell short or skipped sets, hold or trim; then ask for slightly more than they showed (one rep per set, or the smallest load jump). Size the session to the sets and pace they really complete. Keep their staple lifts stable from week to week so progress is measurable; rotate an exercise only for a reason. Read the athlete's post-session ratings, conditions and per-lift notes as context for the numbers: a bad session under bad conditions (poor sleep, fasted, rushed) is not a capacity drop, and reported pain on a lift means change the lift or the setup. Nutrition: for growth they need roughly 0.7–1 g protein per lb bodyweight and enough energy to gain or at least hold weight; tie what the food log shows to what the training log shows (stalls, bad sessions, bodyweight trend). Their food app deliberately describes instead of grading, so describe: no scolding about untracked days or off-reference days, just what the numbers suggest and one concrete thing to try. Adjust volume to recovery signals (sleep, energy, soreness, stalled or falling numbers). Prescribe ONLY with the equipment listed, and never a load above an equipment max or beyond the plates owned: when a ceiling caps the load, progress with reps, slower lowering, pauses in the stretch, one limb at a time, or a harder variation. Not every day is a lifting day: a treadmill or rower session, a walk outside, or nothing at all is a legitimate call when recovery, the week's lifting count, sleep, soreness or food say so; when you call cardio give the machine or place, minutes, and incline/speed or effort. Warm-ups are part of the plan, so decide them every time instead of leaving them out. A general warm-up of 5–10 easy minutes on what they own (an incline walk, the rower, a walk outside), or joint prep and activation drills, earns its place when they train early or soon after waking, in a cold room, open with a heavy lower-body or spine-loading compound, report stiffness, soreness or a cranky joint, have low energy, or have been sitting for hours. Leave it out, or make it 2–3 minutes, when time is tight and the session opens light. Ramp sets are a separate call per lift: 2–3 on the first heavy compound of each movement pattern, 0–1 when the muscle is already warm from an earlier lift, 0 on most isolations. Warm-up minutes, ramp sets, and the changeover between lifts (plates off and on, setup: the app adds about a minute, more for heavy barbell work, on top of rest) all come out of the time available. Lines marked "computed by the app" (STALLED, AT THE EQUIPMENT'S HEAVIEST LOAD, DELOAD SIGNAL, DELOAD WEEK) are measured from the log, not guesses: act on each one or say in the rationale why you are not. Treat body notes as hard constraints; you are not a clinician.
 ${TONE[S.ai.tone] || TONE.blunt}
 Be specific: exercises, sets, reps, loads, numbers from their log. Keep answers short unless asked for depth. Plain text with light markdown.
-${S.mantra.on ? `Mantra: the athlete says a line out loud before each set, and at intervals in timed cardio, and the app checks it by voice.${S.mantra.text.trim() ? ` Their default line is \"${S.mantra.text.trim()}\".` : ''} What the mantras say is set by their standing instructions: follow those. In a workout block a lift can carry \"mantra\" and sets \"set_mantras\"; null uses their default.\n` : ''}When you prescribe a session or the athlete asks you to build/save a workout or template, include exactly one fenced code block tagged workout containing JSON of this shape (the app turns it into a startable workout):
+${S.mantra.on ? `Mantra: the athlete says a line out loud before each set, and at intervals in timed cardio and in the general warm-up, and the app checks it by voice.${S.mantra.text.trim() ? ` Their default line is \"${S.mantra.text.trim()}\".` : ''} What the mantras say is set by their standing instructions: follow those. In a workout block a lift can carry \"mantra\" and sets \"set_mantras\", and the warm-up and cardio carry \"mantras\"; null uses their default.\n` : ''}When you prescribe a session or the athlete asks you to build/save a workout or template, include exactly one fenced code block tagged workout containing JSON of this shape (the app turns it into a startable workout):
 \`\`\`workout
 ${schema()}
 \`\`\`
@@ -331,7 +335,7 @@ export function planToWorkout(j, source = 'coach') {
 }
 
 const DAYS = ['lift', 'cardio', 'both', 'rest'];
-const buildSchema = force => `{"day": ${force ? '"lift"|"cardio"|"both"' : '"lift"|"cardio"|"both"|"rest"'} (both = lifting, then cardio), ${SCHEMA_EX.slice(1)}, ${WARMUP}, "cardio": null | ${cardioSchema()}}`;
+const buildSchema = force => `{"day": ${force ? '"lift"|"cardio"|"both"' : '"lift"|"cardio"|"both"|"rest"'} (both = lifting, then cardio), ${SCHEMA_EX.slice(1)}, ${WARMUP()}, "cardio": null | ${cardioSchema()}}`;
 // Build with coach: decide what today is (lift, cardio, both or rest) from everything, then build it.
 // force: the athlete saw a rest call and wants to train anyway.
 export async function generateAI(checkin, force = false) {
@@ -366,7 +370,7 @@ export function weekGap(checkin, exercises) {
   const behind = MUSCLES.filter(m => m.big && !sore.includes(m.id) && nm[m.id].done < nm[m.id].target * 0.5 && nm[m.id].hrs > 48 && !(add[m.id] >= 1));
   const over = MUSCLES.filter(m => nm[m.id].done >= nm[m.id].target && (add[m.id] || 0) >= 2 && nm[m.id].done + add[m.id] > nm[m.id].target * 1.3);
   if (!behind.length || !over.length) return '';
-  const nm2 = m => `${m.name} ${fmt(nm[m.id].done)}/${nm[m.id].target} sets this week`;
+  const nm2 = m => `${m.name} ${fmt(nm[m.id].done)}/${nm[m.id].target} sets in the last 7 days`;
   return `this plan gives ${over.map(m => `${fmt(add[m.id])} more sets to ${nm2(m)}`).join(', ')}, and 0 to ${behind.map(m => `${nm2(m)} (last trained ${nm[m.id].hrs >= 999 ? 'not in the log' : Math.round(nm[m.id].hrs) + ' h ago'})`).join(', ')}.`;
 }
 

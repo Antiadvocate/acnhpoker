@@ -1,11 +1,11 @@
 // Offline training logic: what to train today, how much, and what load to chase.
 import { MUSCLES, MUSCLE_NAME, SESSION_TYPES } from './data.js';
-import { S, DAY, dayKey, fmt, allExercises, exById, isAvailable, muscleVolume, lastHit, targets, lastPerf, lifts, doneSets, capacity, loadCap, plateStock } from './store.js';
+import { S, DAY, dayKey, dayStart, weekFrom, fmt, allExercises, exById, isAvailable, muscleVolume, lastHit, targets, lastPerf, lifts, doneSets, capacity, loadCap, plateStock } from './store.js';
 
 const BIG = new Set(MUSCLES.filter(m => m.big).map(m => m.id));
 
 export function needMap(checkin = {}) {
-  const now = Date.now(), vol = muscleVolume(now - 7 * DAY), T = targets(), out = {};
+  const now = Date.now(), vol = muscleVolume(weekFrom()), T = targets(), out = {};
   for (const m of MUSCLES) {
     const done = vol[m.id] || 0, need = Math.max(0, T[m.id] - done) / T[m.id];
     const lh = lastHit(m.id), hrs = lh ? (now - lh) / 36e5 : 999;
@@ -29,9 +29,23 @@ export function pickFocus(checkin, nm = needMap(checkin)) {
   return best;
 }
 
+// The lifting target against the rolling week, as something to act on. With no fixed training days a calendar date
+// means nothing; what helps is how many of the target are in the last 7 days, how long since the last lift, and, once
+// the target is met, the day the oldest lift rolls out of the window (from then another lift counts toward it).
+const WD = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+export const dayWord = (t, now = Date.now()) => { const d = Math.round((dayStart(t) - dayStart(now)) / DAY); return d === 0 ? 'today' : d === 1 ? 'tomorrow' : d === -1 ? 'yesterday' : WD[new Date(t).getDay()]; };
+export function weekPace(now = Date.now()) {
+  const goal = +S.profile.daysPerWeek || 3, all = lifts(), ws = all.filter(w => w.start >= weekFrom(0, now) && w.start < dayStart(now, -1));
+  const last = all.length ? all[all.length - 1].start : 0, n = ws.length;
+  const since = last ? Math.round((dayStart(now) - dayStart(last)) / DAY) : null;
+  const opens = n >= goal ? dayStart(ws[n - goal].start, -7) : null;
+  const sinceTxt = since == null ? 'no lifts logged yet' : since === 0 ? 'last one today' : `last one ${since === 1 ? 'yesterday' : `${since} days ago`}`;
+  return { n, goal, last, since, opens, txt: `${n}/${goal} lifts in the last 7 days, ${sinceTxt}`, opensTxt: opens ? `Another lift counts toward the target from ${dayWord(opens, now)}, when the ${new Date(ws[n - goal].start).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} lift drops out of the 7 days.` : '' };
+}
+
 export function recommend(checkin) {
-  const now = Date.now(), ws = lifts();
-  const today = dayKey(), lifts7 = ws.filter(w => w.start > now - 7 * DAY).length;
+  const now = Date.now(), ws = lifts(), pace = weekPace(now);
+  const today = dayKey(), lifts7 = pace.n;
   const liftedToday = ws.some(w => dayKey(w.start) === today);
   const liftedYesterday = ws.some(w => dayKey(w.start) === dayKey(now - DAY));
   const nm = needMap(checkin), focus = pickFocus(checkin, nm);
@@ -40,16 +54,16 @@ export function recommend(checkin) {
   const goal = +S.profile.daysPerWeek;
   if (liftedToday) return { kind: 'walk', focus, head: 'You already lifted today', detail: 'Growth happens between sessions. Incline walk if you want to move; otherwise eat and be done.' };
   const sleep = +checkin.sleep || 0, short = sleep > 0 && sleep < 5, low = sleep > 0 && sleep < 6;
-  if (short && lifts7 >= goal) return { kind: 'walk', focus, head: 'Walk or rest', detail: `${fmt(sleep)} h sleep and ${lifts7}/${goal} lifts already this week. Nothing to gain from lifting today; an easy walk or nothing.` };
-  if (short) return { kind: 'either', focus, head: 'Short night: light lift or walk', detail: `${fmt(sleep)} h sleep. Fewer sets at the same quality, or an incline walk${behindTxt ? `. Behind on ${behindTxt}` : ''}.` };
+  if (short && lifts7 >= goal) return { kind: 'walk', focus, head: 'Walk or rest', detail: `${fmt(sleep)} h sleep and ${lifts7}/${goal} lifts already in the last 7 days. Nothing to gain from lifting today; an easy walk or nothing. ${pace.opensTxt}` };
+  if (short) return { kind: 'either', focus, head: 'Short night: light lift or walk', detail: `${fmt(sleep)} h sleep, ${pace.txt}. Fewer sets at the same quality, or an incline walk${behindTxt ? `. Behind on ${behindTxt}` : ''}.` };
   const dl = trainingFlags(now).deload;
-  if (dl && lifts7 >= goal) return { kind: 'walk', focus, head: dl.active ? `Lighter week, day ${dl.day}: walk today` : 'Walk today, lighter week next', detail: dl.active ? `${lifts7}/${goal} lifts done and this is a deload week. An easy walk or nothing; full training resumes after day 7.` : `${lifts7}/${goal} lifts done, and ${dl.weeks} straight weeks of full training say the next lifts should be a lighter week: same lifts, about half the sets.` };
+  if (dl && lifts7 >= goal) return { kind: 'walk', focus, head: dl.active ? `Lighter week, day ${dl.day}: walk today` : 'Walk today, lighter week next', detail: dl.active ? `${lifts7}/${goal} lifts in the last 7 days and this is a deload week. An easy walk or nothing; full training resumes after day 7.` : `${lifts7}/${goal} lifts in the last 7 days, and ${dl.weeks} straight weeks of full training say the next lifts should be a lighter week: same lifts, about half the sets. ${pace.opensTxt}` };
   if (lifts7 >= goal && goal >= 5) return { kind: 'walk', focus, head: 'Walk day', detail: `${lifts7} lifts in the last 7 days. More isn't more. Incline walk.` };
-  if (lifts7 >= goal) return { kind: 'either', focus, head: low ? 'Walk day' : `Bonus ${SESSION_TYPES[focus].name.toLowerCase()} session, or walk`, detail: low ? `You've hit ${lifts7}/${goal} lifts this week and slept ${fmt(sleep)} h. Walk today; the extra lift can wait.` : `You've hit ${lifts7}/${goal} lifts this week. A short extra session is fine if recovery is good${behindTxt ? ` — still short on ${behindTxt}` : ''}.` };
+  if (lifts7 >= goal) return { kind: 'either', focus, head: low ? 'Walk day' : `Bonus ${SESSION_TYPES[focus].name.toLowerCase()} session, or walk`, detail: low ? `You've hit ${lifts7}/${goal} lifts in the last 7 days and slept ${fmt(sleep)} h. Walk today; the extra lift can wait. ${pace.opensTxt}` : `You've hit ${lifts7}/${goal} lifts in the last 7 days. A short extra session is fine if recovery is good${behindTxt ? `, still short on ${behindTxt}` : ''}. ${pace.opensTxt}` };
   if (checkin.energy === 1 && liftedYesterday) return { kind: 'walk', focus, head: 'Walk today', detail: 'Lifted yesterday and running on fumes. Incline walk, come back tomorrow.' };
-  if (dl?.active) return { kind: 'lift', focus, head: `Lighter week, day ${dl.day} of 7`, detail: 'Same lifts, about half the sets, 3–4 reps in reserve. Full training resumes after day 7.' };
+  if (dl?.active) return { kind: 'lift', focus, head: `Lighter week, day ${dl.day} of 7`, detail: `${pace.txt}. Same lifts, about half the sets, 3–4 reps in reserve. Full training resumes after day 7.` };
   if (dl) return { kind: 'lift', focus, head: 'Lighter week due', detail: `${dl.weeks} straight weeks of full training${dl.falling.length ? `, ${dl.falling.slice(0, 2).join(' and ')} slipping` : ''}${dl.hard ? `, ${dl.hard} of the last 4 sessions rated hard` : ''}. Same lifts, about half the sets, 3–4 reps in reserve, then rebuild.` };
-  return { kind: 'lift', focus, head: `${SESSION_TYPES[focus].name} day`, detail: behindTxt ? `Furthest behind this week: ${behindTxt} sets.` : 'Weekly volume is on target — maintain and add reps.' };
+  return { kind: 'lift', focus, head: `${SESSION_TYPES[focus].name} day`, detail: `${pace.txt}. ${behindTxt ? `Furthest behind over those 7 days: ${behindTxt} sets.` : 'Sets per muscle are on target: hold them and add reps.'}` };
 }
 
 export function increment(ex) {
@@ -210,7 +224,7 @@ export function generateLocal(checkin) {
   for (const p of plan) if (p.ex.kind === 'c' && p.ex.load !== 'bw') { p.item.ramp = firstComp ? 2 : 1; firstComp = false; }
   const short = type.m.map(m => ({ m, ...nm[m] })).filter(x => x.need > 0.3).sort((a, b) => b.need - a.need).slice(0, 2);
   const why = [];
-  if (short.length) why.push(`${short.map(x => `${MUSCLE_NAME[x.m]} (${fmt(x.done)}/${x.target} sets)`).join(' and ')} ${short.length > 1 ? 'are' : 'is'} furthest behind this week, so they lead.`);
+  if (short.length) why.push(`${short.map(x => `${MUSCLE_NAME[x.m]} (${fmt(x.done)}/${x.target} sets)`).join(' and ')} ${short.length > 1 ? 'are' : 'is'} furthest behind over the last 7 days, so they lead.`);
   if (capOK && cF < 1) why.push(`You've finished ${Math.round(cap0.completion * 100)}% of prescribed sets lately, so this is sized to what you actually do.`);
   else if (capOK && cap0.completion >= 0.98) why.push(`You've completed everything prescribed in your last ${cap0.n} sessions, so there's one more set than your usual.`);
   if (flags.deload?.active) why.push(`Lighter week, day ${flags.deload.day} of 7: about half the sets, 3 reps in reserve.`);
@@ -284,14 +298,15 @@ export function trainingFlags(now = Date.now()) {
     if (!moved) stalls.push({ id, name: ex.name, txt: tail.map(x => `${fmt(x.top) || 'BW'}×${x.sets.filter(s => (+s.w || 0) === x.top).map(s => s.r).join('/')}`).join(' → ') });
     if (better(tail[0], last) && (tail[0].top > last.top || tail[0].reps - last.reps >= 2)) falling.push(ex.name);
   }
-  // straight training weeks: 7-day blocks back from now with at least half the usual hard sets
-  const weekSets = k => ws.filter(w => w.start > now - (k + 1) * 7 * DAY && w.start <= now - k * 7 * DAY).reduce((a, w) => a + w.exercises.reduce((b, e) => b + doneSets(e).length, 0), 0);
+  // straight training weeks: rolling 7-day blocks back from today with at least half the usual hard sets
+  const weekSets = k => ws.filter(w => w.start >= weekFrom(k, now) && w.start < weekFrom(k - 1, now)).reduce((a, w) => a + w.exercises.reduce((b, e) => b + doneSets(e).length, 0), 0);
   const all = Array.from({ length: 8 }, (_, k) => weekSets(k)), typ = [...all].sort((a, b) => b - a)[2] || 0;
   // A deload already taken: sessions titled or explained as one. It runs 7 days from its first session, and the streak restarts after it.
   const dls = lifts().filter(w => w.start > now - 28 * DAY && w.start <= now && (w.deload || /\bde-?load|\blighter\b/i.test(w.title || ''))).map(w => w.start);
   const lastDl = dls.length ? Math.max(...dls) : 0, dlStart = lastDl ? Math.min(...dls.filter(t => t > lastDl - 7 * DAY)) : 0;
-  if (dlStart && now - dlStart < 7 * DAY) return { stalls, capped, deload: { active: true, day: Math.floor((now - dlStart) / DAY) + 1, weeks: 0, falling, hard: 0 } };
-  let weeks = 0; while (weeks < 8 && typ > 0 && all[weeks] >= typ * 0.5 && !(lastDl && now - (weeks + 1) * 7 * DAY < lastDl)) weeks++;
+  const dlDay = dlStart ? Math.round((dayStart(now) - dayStart(dlStart)) / DAY) + 1 : 0; // calendar days, day 1 = the first lighter session's day
+  if (dlStart && dlDay <= 7) return { stalls, capped, deload: { active: true, day: dlDay, weeks: 0, falling, hard: 0 } };
+  let weeks = 0; while (weeks < 8 && typ > 0 && all[weeks] >= typ * 0.5 && !(lastDl && lastDl >= weekFrom(weeks, now))) weeks++;
   const hard = lifts().slice(-4).filter(w => ['hard', 'crushed'].includes(w.post?.effort)).length;
   const deload = weeks >= 8 || (weeks >= 5 && (falling.length >= 2 || hard >= 3)) ? { weeks, falling, hard } : null;
   return { stalls, capped, deload };

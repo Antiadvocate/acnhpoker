@@ -82,7 +82,9 @@ data in a migration; their log is the whole value of the app.
 `S.workouts` items: `{ id, title, source ('coach'|'quick'|'template'|'custom'|'cardio'), rationale, start, end,
 checkin (snapshot), planned, warmup?, exercises: [{ exId, name, repRange, rir, restSec, note, hint, plan, mantra, ramp,
 sets: [{ w, r, t, rir, rl, rr, done, said, img, mantra, tone, felt, tries }] }], post: { effort, tags, notes }, deload?, cardio? }`.
-`warmup` is the general warm-up as planned plus what happened (`done` seconds, `skipped`, or `unmarked`); `ramp` is
+`warmup` is the general warm-up as planned plus what happened (`done` seconds, `skipped`, or `unmarked`; `lines`, the
+coach's line count; `mantra: { said, skipped, tones }` like cardio's); while it runs, its mantra state is
+`S.active.warmup.tm` (kept off the warm-up itself because `skipped`/`end` mean other things there); `ramp` is
 how many ramp-up sets the lift asked for. `finish()` copies sets field by field: a new per-set field must be added
 there or it is lost when the workout is logged (this once dropped `tone`/`felt`/`tries`).
 `set.said` is the heard text, or `'skipped'`. `set.tone` is the measured voice of the line that passed (with the line's
@@ -102,10 +104,22 @@ text), `set.felt` the owner's tag (`'felt'`/`'read'`) and `set.tries` how many c
 - Weekly volume (`muscleVolume`) counts primary sets as 1 and secondary as 0.5. `lastHit` uses the same rule.
   Targets are in `MUSCLES`. `loadCap(ex)` is the heaviest load the owner's gear allows.
 
+## The week
+
+The week is **rolling, in whole days**: today and the 6 days before it (`weekFrom(k)` in `js/store.js`; week k runs
+to `weekFrom(k - 1)`; `dayStart(t, n)` is DST-safe midnight). There are no Mondays and no fixed training days: the
+owner's schedule is irregular, and hypertrophy tracks sets per muscle over the last 7 days, not a
+calendar week. Whole days, not hours, so a lift counts until its 7th day is over and the answer doesn't flip between
+morning and evening (the old `now - 7 * DAY` did). Everything uses it: lift count, sets per muscle, needMap, the
+deload's weekly blocks and its 7-day block (calendar days), sleep averages, the hero and Progress. Do not reintroduce
+`now - 7 * DAY` windows. `weekPace()` (engine) turns it into something to act on: `n/goal lifts in the last 7 days,
+last one X days ago`, and once the target is met, the day another lift counts again (when the oldest one drops out).
+The Today header and the coach both get it. Labels say "last 7 days", never "this week".
+
 ## The training engine (`js/engine.js`, offline)
 
-- `needMap(checkin)`: per muscle, sets done in 7 days against target, hours since last hit, recovery, priority.
-- `recommend(checkin)`: the Today header. Order of checks: already lifted today; short sleep (<5 h; walk/rest if
+- `needMap(checkin)`: per muscle, sets done in the rolling week against target, hours since last hit, recovery, priority.
+- `recommend(checkin)`: the Today header (its detail always carries `weekPace` text). Order of checks: already lifted today; short sleep (<5 h; walk/rest if
   the weekly goal is met, else light lift or walk); deload with the goal met (walk); goal met (5+ days: walk; else
   bonus session or walk, under 6 h sleep says walk); energy 1 and lifted yesterday (walk); deload week in progress
   or due (lighter week); otherwise the focus furthest behind.
@@ -157,8 +171,9 @@ Effective precedence: **standing instructions > today's note > playbook > the ap
 ### What the coach sees (`buildContext`)
 
 Now; athlete profile; body notes; the playbook; per-lift standing notes; lifts ruled out; equipment with limits;
-today's check-in including food eaten so far and hours since last ate; weekly sets per muscle (this week / last
-week / target, hours since hit); the last 10 sessions with prescription vs what was done, RIR, ratings, conditions
+today's check-in including food eaten so far and hours since last ate; the rolling-week line (`THE WEEK IS ROLLING`,
+lifts n/target, last lift, when another counts); sets per muscle (last 7 days / the 7 before / target, sessions that
+hit it with 2+ sets, hours since hit); the last 10 sessions with prescription vs what was done, RIR, ratings, conditions
 and notes, food before each; cardio sessions including post-cardio ratings and mantra counts; strength trends;
 the computed flags (`STALLED`, `AT THE EQUIPMENT'S HEAVIEST LOAD`, `DELOAD SIGNAL` / `DELOAD WEEK IN PROGRESS`);
 left/right gaps; bodyweight, sleep, Apple Health vitals; 14 days of the food log; capacity (real minutes per set,
@@ -179,7 +194,8 @@ wording still coming from the standing instructions.
 - `planToWorkout(j)`: turns the model's JSON into a workout (finds or creates exercises, clamps numbers, keeps
   per-lift and per-set mantras and `ramp`, normalises cardio with `normCardio` and the general warm-up with
   `normWarmup`).
-- **Warm-ups:** the plan JSON has a top-level `warmup` (null, or a few easy minutes on a machine/outside and drills)
+- **Warm-ups:** the plan JSON has a top-level `warmup` (null, or a few easy minutes on a machine/outside and drills,
+  with `mantras`: lines for its clock, one every `cardioGap` seconds, like cardio's)
   and a per-lift `ramp` (0–4). The principles paragraph tells the coach to decide them every time from conditions
   (early, cold, heavy lower-body opener, stiffness or soreness, low energy, long sitting) and to count warm-up,
   ramp sets and changeovers against the time available. Tested on DeepSeek: a cold 6 am legs day got an 8 min walk
@@ -257,8 +273,13 @@ Before each set the owner says a line out loud; the set stays locked until the p
   nearest-centroid check of whether the sound alone sorts them the way the owner did. **The coach sees all of it**
   (the owner asked for this): `mantraTxt()` in `js/ai.js` (see "What the coach sees").
 - **Skips** are logged (`said: 'skipped'`) and the coach sees them. Skipping must leave the mic usable next time.
-- **Timed cardio:** a running clock; the mantra comes up every `cardioGap` seconds or before each hard interval,
-  without stopping the clock; a miss keeps listening hands-free until said or skipped.
+- **Timed cardio and the warm-up:** a running clock; the mantra comes up every `cardioGap` seconds or before each hard
+  interval, without stopping the clock; a miss keeps listening hands-free until said or skipped. The general warm-up
+  before lifting runs the same loop (the owner asked for it to match cardio): `tmc()` in `js/app.js` is whichever is
+  running (`S.activeCardio`, or `S.active.warmup.tm`), and `promptCardio`/`cardioAttempt`/`tmTick`/`tmBox`/`cframeHtml`/
+  `cardioAway` serve both. Lines are the coach's `warmup.mantras`, else the default; first line at the start, none in
+  the last 10 s (`WU_LAST`); when its clock runs out mid-line, that line finishes first. `wuEnd()` ends it (Done, Skip,
+  time, first set) and drops any line in progress. The workout view has its own `#cframe` beside `#mframe`.
 
 ## Food
 
@@ -290,7 +311,7 @@ with segments. Treadmill limits in equipment notes are hard ceilings. After card
 - **Workout timer:** `S.active.timer = { end, total, change?, chEnd? }`. After a set the rest is the lift's
   `restSec`; after the last set of a lift, `changeover()` seconds come first (the dock reads "Setup m:ss, then
   rest") and the lift's rest follows. A coach-planned warm-up shows as a card at the top of the workout with its own
-  clock (`wuStart`/`wuDone`/`wuSkip`, ended by `tick()`); the first logged set closes a running warm-up. Ramp sets
+  clock and the timed mantra (`wuStart`/`wuDone`/`wuSkip`, ended by `tick()` through `wuEnd`); the first logged set closes a running warm-up. Ramp sets
   show as a "Warm up:" line on the lift until its first set is done.
 - Escape all user and model text with `esc()` before putting it in HTML.
 
@@ -322,8 +343,8 @@ iOS WKWebView quirks this code already handles; keep them in mind:
 
 ## Release
 
-Development branch for this work: `claude/vigilant-edison-tqhpku`. The default branch, which publishes the IPA,
-is `claude/focused-allen-leiree`. To release:
+Develop on the session's own `claude/...` branch (it changes per session; recent ones: `claude/vigilant-edison-tqhpku`,
+`claude/inspiring-bardeen-mp823a`). The default branch, which publishes the IPA, is `claude/focused-allen-leiree`. To release:
 
 1. Syntax-check changed modules (copy to a `.mjs` file and run `node --check`), test (below), bump `CACHE` in
    `sw.js`.
@@ -346,8 +367,11 @@ Never put model identifiers in commits or code comments beyond the model ids the
   cloud environment). Import modules inside the page with `await import('/js/store.js')` etc. and seed `S`
   directly; clear localStorage in an init script.
 - Fake microphone for mantra tests: launch Chromium with `--use-fake-ui-for-media-stream`,
-  `--use-fake-device-for-media-stream` and `--use-file-for-fake-audio-capture=<wav>` (a spoken clip, e.g. made
-  with a TTS model, padded with silence).
+  `--use-fake-device-for-media-stream` and `--use-file-for-fake-audio-capture=<wav>` (a spoken clip, padded).
+  Pad with a faint noise floor, never digital silence: `record()` treats a perfectly silent first 1.2 s as a dead mic
+  and gives up, which looks like a bug in the app. A clip can be made through the proxy with `openai/gpt-audio-mini`
+  (chat completions, `modalities: ["text","audio"]`, `audio: {format: "pcm16"}`, streamed; 24 kHz s16le); tell it to
+  read the quoted text verbatim or it answers the line instead of saying it.
 - Real coach calls: in the cloud environment the proxy authenticates `openrouter.ai`, so set `S.ai.key` to a dummy
   like `sk-or-v1-dummy`. DeepSeek costs fractions of a cent per build; test coach changes on it, since it is what
   the owner runs.
@@ -356,7 +380,8 @@ Never put model identifiers in commits or code comments beyond the model ids the
   direction, weekly sets per muscle, equipment and constraint violations, and day calls on hard days (short sleep,
   underfed, sore, short on time, a cranky joint). Remember the simulated lifter keeps repping past the target on
   lighter loads, which inflates "too light" on deload days.
-- Fake time by overriding `Date` in an init script when a test needs days to pass.
+- Fake time by overriding `Date` in an init script when a test needs days to pass. For the rolling week, check the same
+  log at a morning and an evening hour: the counts must not change.
 
 ## Known weak spots
 
