@@ -1,5 +1,5 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
-import { S, save, saveSoon, replaceState, exportState, DAY, uid, dayKey, dayStart, weekFrom, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, liftHistory, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps, setMuscles } from './store.js';
+import { S, save, saveSoon, replaceState, exportState, exercisesChanged, DAY, uid, dayKey, dayStart, weekFrom, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, liftHistory, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps, setMuscles } from './store.js';
 import { recommend, weekPace, trainingFlags, generateLocal, makeExercise, estMinutes, plateCalc, warmups, changeover, progression, liveAdjust, offTarget } from './engine.js';
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
@@ -789,8 +789,8 @@ function vCoach() {
   const quick = ["What should I train today and why?", "What's wrong with my current split?", 'Build me a 5-day hypertrophy split for my gym', 'Debrief my last session', 'Where am I stalling?'];
   return `<header class="top"><h1>Coach</h1><button class="chip model" data-a="modelSheet">${esc(S.ai.model.split('/').pop())} ▾</button></header>
   <div class="chat" id="chat">${!S.chat.length ? `<div class="empty"><p>${S.ai.key ? 'The coach sees your log, check-ins, equipment and metrics.' : 'Add an OpenRouter key and the coach can read your log and build sessions.'}</p>${S.ai.key ? '' : '<button class="btn primary" data-a="keySheet">Add API key</button>'}<p class="muted small">The more you log, the less generic it gets.</p></div>` : ''}
-    ${S.chat.map((m, i) => `<div class="msg ${m.role} ${m.err ? 'err' : ''}">${m.role === 'user' ? esc(m.content) : renderParts(m.content, i)}</div>`).join('')}
-    ${ui.busy ? `<div class="msg assistant" id="stream">${ui.stream ? renderParts(ui.stream, -1) : '<span class="spin"></span>'}</div>` : ''}
+    ${S.chat.map((m, i) => `${i && chatOld(S.chat[i - 1]) && !chatOld(m) ? dirDivider() : ''}<div class="msg ${m.role} ${m.err ? 'err' : ''}${chatOld(m) ? ' old' : ''}">${m.role === 'user' ? esc(m.content) : renderParts(m.content, i)}</div>`).join('')}
+    ${S.chat.length && chatOld(S.chat.at(-1)) ? dirDivider() : ''}${ui.busy ? `<div class="msg assistant" id="stream">${ui.stream ? renderParts(ui.stream, -1) : '<span class="spin"></span>'}</div>` : ''}
   </div>
   <div class="quick">${quick.map(q => `<button class="chip sm" data-a="ask" data-q="${esc(q)}">${esc(q)}</button>`).join('')}${S.chat.length ? '<button class="chip sm" data-a="chatClear">Clear chat</button>' : ''}</div>
   <div class="composer"><textarea id="msg" rows="1" data-bind="ui.msg" placeholder="Ask your coach…">${esc(ui.msg)}</textarea><button class="btn primary" data-a="send" ${ui.busy ? 'disabled' : ''}>Send</button></div>`;
@@ -821,6 +821,7 @@ function vYou() {
     <div class="field"><span>Tone</span>${chips('ai.tone', [['blunt', 'Blunt'], ['balanced', 'Balanced'], ['gentle', 'Gentle']], S.ai.tone)}</div>
     <div class="muted small">Your instructions go first in every call and outrank the app's own defaults, except equipment limits, body notes and the reply format.</div>
     <label class="field"><span>Standing instructions for the coach</span><textarea data-bind="ai.instructions" rows="4" placeholder="Anything it should always do or never do: no back squats, always start with legs, I train fasted in the morning, keep sessions under 12 sets, superset arms…">${esc(S.ai.instructions)}</textarea></label>
+    <div class="field"><span>Changed your goal or your lines?</span><button class="btn wide" data-a="dirOpen">New direction</button><span class="muted small">${S.ai.since ? `Started ${dateLabel(S.ai.since)}: the coach reads only the numbers from before then, not the words. Tap to review the saved text it still reads.` : 'Stops the coach reading the words from before today (old mantra lines, session titles and notes, chat), keeps your numbers, and lists every saved note it still reads so you can clear the old ones.'}</span></div>
     <div class="field"><span>Set-by-set coaching</span>${chips('ai.live', LIVE, S.ai.live)}<span class="muted small">After a set, the coach reads what you did against the target and re-aims the remaining sets. Automatic only speaks up when a set lands off target. You can flip this mid-workout too.</span></div>
     <div class="field"><span>Playbook for your body</span><textarea data-bind="ai.playbook" rows="${S.ai.playbook ? 10 : 3}" placeholder="The standing rules for coaching you: what to avoid and what replaces it, left/right handling, staples, how much volume you recover from. Write it yourself, or have your best model write it from your log, then edit it.">${esc(S.ai.playbook)}</textarea>
       <button class="btn wide" data-a="bookWrite" ${ui.booking ? 'disabled' : ''}>${ui.booking ? '<span class="spin"></span> Reading your whole log…' : S.ai.playbook.trim() ? 'Revise it from my log' : 'Write it from my log'}</button>
@@ -982,6 +983,30 @@ function historySheet(id) {
   <button class="btn ghost wide danger" data-a="histDel" data-id="${w.id}">Delete session</button>`);
 }
 
+// New direction: from a date on, the coach reads only the numbers of what came before, and here is every piece of
+// saved text it still reads (instructions, playbook, per-lift notes, lines in templates, names it invented), to keep,
+// edit or clear. Nothing is cleared without a tap: one note can hold setup worth keeping next to an old instruction.
+function dirSheet() {
+  const notes = Object.keys(S.exInfo).filter(id => (S.exInfo[id].note || '').trim());
+  const tpls = S.templates.filter(x => x.exercises.some(e => e.mantra));
+  const made = S.customExercises;
+  const clr = (a, extra = '', l = 'Clear') => `<button class="link dim" data-a="${a}" ${extra}>${l}</button>`;
+  openSheet(`<h2>New direction</h2>
+    ${S.ai.since ? `<p class="small">Started <b>${dateLabel(S.ai.since)}</b>. Before then the coach reads your numbers only: loads, reps, RIR, ratings, sleep, food, felt/read and voice scores. Not the words: mantra lines, session titles and notes, its own comments, chat.</p>
+      <div class="row"><button class="btn sm" data-a="dirStart">Move it to now</button><button class="btn ghost sm" data-a="dirUndo">Undo, read everything again</button></div>`
+    : `<p class="small">From now on the coach stops reading the words from before today: past mantra lines, session titles and notes, its own comments during sets, and the chat so far. It keeps every number (loads, reps, RIR, ratings, sleep, food, your felt/read tags and voice scores), so progression carries on. Nothing is deleted, and you can undo it.</p>
+      <button class="btn primary wide" data-a="dirStart">Start a new direction today</button>`}
+    <h3 class="sub">Saved text the coach still reads</h3>
+    <p class="muted small">Fix or clear what belongs to the old direction. Changes save as you type.</p>
+    <label class="field"><span>Standing instructions</span><textarea data-bind="ai.instructions" rows="4">${esc(S.ai.instructions)}</textarea></label>
+    <label class="field"><span>Playbook ${S.ai.playbook.trim() ? clr('dirClearBook') : ''}</span><textarea data-bind="ai.playbook" rows="${S.ai.playbook ? 6 : 2}" placeholder="Empty">${esc(S.ai.playbook)}</textarea></label>
+    <label class="field"><span>Your default mantra</span><input data-bind="mantra.text" value="${esc(S.mantra.text)}"></label>
+    ${notes.length ? `<h3 class="sub">Standing notes on lifts (${notes.length})</h3>${notes.map(id => `<label class="field"><span>${esc(exById(id).name)} ${clr('dirClearNote', `data-id="${esc(id)}"`)}</span><textarea rows="2" data-bind="exInfo.${id}.note">${esc(S.exInfo[id].note)}</textarea></label>`).join('')}` : ''}
+    ${tpls.length ? `<h3 class="sub">Templates with mantra lines</h3><div class="list">${tpls.map(x => `<div class="item"><div><b>${esc(x.name)}</b><span class="muted small">${x.exercises.filter(e => e.mantra).map(e => `“${esc(e.mantra)}”`).join(' · ')}</span></div>${clr('dirClearTpl', `data-id="${x.id}"`, 'Clear lines')}</div>`).join('')}</div>` : ''}
+    ${made.length ? `<h3 class="sub">Exercises the coach made up (${made.length})</h3><p class="muted small">Their names are in every prompt. Rename one if an old instruction got into its name; your history stays with it.</p>${made.map((e, i) => `<label class="field"><input data-bind="customExercises.${i}.name" value="${esc(e.name)}"></label>`).join('')}` : ''}
+    ${S.draft || S.nextCardio ? `<h3 class="sub">Built and waiting</h3><div class="list">${S.draft ? `<div class="item"><div><b>${esc(S.draft.title || 'Session')}</b><span class="muted small">Built before, with its own lines</span></div>${clr('dirDropDraft', '', 'Drop')}</div>` : ''}${S.nextCardio ? `<div class="item"><div><b>Next: ${CKIND[S.nextCardio.kind]}</b><span class="muted small">Planned before, with its own lines</span></div>${clr('dirDropCardio', '', 'Drop')}</div>` : ''}</div>` : ''}
+    <button class="btn wide" data-a="dirDone">Done</button>`);
+}
 function planSheet() {
   const p = ui.plan;
   openSheet(`<div class="eyebrow">~${planMin(p)} min${p.exercises.length ? ` · ${p.exercises.reduce((a, e) => a + e.sets.length, 0)} sets` : ''}</div><h2>${esc(p.title)}</h2>${p.rationale ? `${fold(esc(p.rationale), 'muted')}` : ''}${p.exercises.length && p.warmup ? warmRow(p.warmup) : ''}${p.exercises.length ? planRows(p.exercises) : ''}${p.cardio ? cardioRow(p.cardio).replace('Then: ', p.exercises.length ? 'Then: ' : '') : ''}
@@ -1053,16 +1078,19 @@ function keySheet() {
   ${nutritionKey() && nutritionKey() !== S.ai.key ? '<button class="btn wide" data-a="keyBorrow">Use the key from my Nutrition app</button>' : ''}<p class="muted small">Create one at openrouter.ai/keys. You choose the model afterwards.</p><button class="btn primary big" data-a="keySave">Save</button>`);
 }
 
+// Chat from before the last "new direction" stays on screen but is no longer sent to the coach.
+const chatOld = m => !!S.ai.since && !(m.at >= S.ai.since);
+const dirDivider = () => `<p class="dirline muted small">New direction from ${dateLabel(S.ai.since)}: the coach doesn't read the messages above</p>`;
 async function sendChat(text) {
   text = (text || '').trim(); if (!text || ui.busy) return;
   closeSheet(); ui.tab = 'coach'; ui.view = null;
   if (!S.ai.key) { render(); keySheet(); return; }
-  S.chat.push({ role: 'user', content: text }); ui.msg = ''; ui.busy = true; ui.stream = ''; render();
+  S.chat.push({ role: 'user', content: text, at: Date.now() }); ui.msg = ''; ui.busy = true; ui.stream = ''; render();
   try {
-    const msgs = [{ role: 'system', content: systemPrompt(S.today) }, ...S.chat.filter(m => !m.err).slice(-16).map(({ role, content }) => ({ role, content }))];
+    const msgs = [{ role: 'system', content: systemPrompt(S.today) }, ...S.chat.filter(m => !m.err && !chatOld(m)).slice(-16).map(({ role, content }) => ({ role, content }))];
     const full = await chat(msgs, { onToken: t => { ui.stream = t; const el = $('#stream'); if (el) { el.innerHTML = renderParts(t, -1); window.scrollTo(0, document.body.scrollHeight); } } });
-    S.chat.push({ role: 'assistant', content: full || '(The model sent back nothing. Try again or switch models.)', err: !full });
-  } catch (e) { S.chat.push({ role: 'assistant', content: e.message, err: true }); }
+    S.chat.push({ role: 'assistant', content: full || '(The model sent back nothing. Try again or switch models.)', err: !full, at: Date.now() });
+  } catch (e) { S.chat.push({ role: 'assistant', content: e.message, err: true, at: Date.now() }); }
   ui.busy = false; ui.stream = null; S.chat = S.chat.slice(-80); save(); render();
 }
 
@@ -1245,6 +1273,15 @@ const A = {
   // coach
   ask(el) { sendChat(el.dataset.q); },
   send() { sendChat(ui.msg); },
+  dirOpen() { dirSheet(); },
+  dirStart() { S.ai.since = Date.now(); save(); dirSheet(); render(); toast('New direction from today. Clear any old notes below.', 3500); },
+  dirUndo() { if (!confirm('Let the coach read the words from before again?')) return; S.ai.since = 0; save(); dirSheet(); render(); },
+  dirClearBook() { if (!confirm('Clear the playbook?')) return; S.ai.playbook = ''; S.ai.playbookAt = 0; save(); dirSheet(); },
+  dirClearNote(el) { const x = S.exInfo[el.dataset.id]; if (x) x.note = ''; save(); dirSheet(); },
+  dirClearTpl(el) { const x = S.templates.find(t => t.id === el.dataset.id); if (x) x.exercises.forEach(e => delete e.mantra); save(); dirSheet(); },
+  dirDropCardio() { S.nextCardio = null; save(); dirSheet(); render(); },
+  dirDropDraft() { S.draft = null; save(); dirSheet(); render(); },
+  dirDone() { for (const e of S.customExercises) if (!e.name.trim()) e.name = e.id.replace(/^c-/, '').replace(/-/g, ' '); exercisesChanged(); save(); closeSheet(); render(); },
   chatClear() { if (confirm('Clear the conversation?')) { S.chat = []; save(); render(); } },
   modelSheet, keySheet,
   keyBorrow() { S.ai.key = nutritionKey(); save(); closeSheet(); render(); toast('Coach connected with your Nutrition key'); },

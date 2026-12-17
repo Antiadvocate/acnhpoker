@@ -180,6 +180,8 @@ h3.sub { font-size: 13px; font-weight: 700; color: var(--muted); text-transform:
 .chat { display: flex; flex-direction: column; gap: 10px; }
 .msg { max-width: 92%; padding: 12px 15px; border-radius: 18px; background: var(--card); align-self: flex-start; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; animation: fade .2s ease; }
 .msg.user { align-self: flex-end; background: var(--accent); color: var(--on-accent); border-bottom-right-radius: 6px; } .msg.assistant { border-bottom-left-radius: 6px; } .msg.err { color: var(--danger); }
+.msg.old { opacity: .55; }
+.dirline { align-self: stretch; text-align: center; border-top: 1px solid var(--line, rgba(127,127,127,.25)); padding-top: 8px; margin: 4px 0; }
 .msg code { background: var(--card2); padding: 1px 5px; border-radius: 5px; font-size: 14px; }
 .wcard { background: var(--card2); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 8px; } .wcard ol { margin: 0; padding-left: 20px; font-size: 14.5px; }
 .quick { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; } .quick::-webkit-scrollbar { display: none; } .quick .chip { flex: none; white-space: nowrap; }

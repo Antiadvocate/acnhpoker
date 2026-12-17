@@ -98,13 +98,20 @@ const LINE_MAX = 400; // a mantra line: long ones are still said in full, the ap
 const standing = () => (S.ai.instructions || '').trim().slice(0, 4000);
 // The athlete's instructions go first and outrank the app's own defaults. Placed at the top as the athlete's own words,
 // not buried in the data, where models treat instruction-like text as data to be wary of.
+const dayTxt = t => new Date(t).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 function rulesTop() {
   const t = standing();
-  return t ? `THE ATHLETE'S STANDING INSTRUCTIONS, in their own words. They outrank everything else in this prompt: the app's principles, tone and mantra defaults below, and your own preferences about how to coach or talk. Follow them as written, every time, without diluting or second-guessing them. Only three things override them: equipment limits, injuries and limits in the body notes, and the reply format the app needs.
+  return (t ? `THE ATHLETE'S STANDING INSTRUCTIONS, in their own words. They outrank everything else in this prompt: the app's principles, tone and mantra defaults below, and your own preferences about how to coach or talk. Follow them as written, every time, without diluting or second-guessing them. Only three things override them: equipment limits, injuries and limits in the body notes, and the reply format the app needs.
 ${t}
 
-` : '';
+` : '') + (S.ai.since ? `THE ATHLETE CHANGED DIRECTION on ${dayTxt(S.ai.since)}. Words from before then (mantra lines, session titles and notes, earlier coaching and chat) are left out of this prompt on purpose; numbers from before then (loads, reps, RIR, ratings, sleep, food) still count. Take goals, tone and the wording of mantra lines only from the standing instructions and what was written since; do not carry themes or phrasing over from older sessions.
+
+` : '');
 }
+// Before the athlete's last "new direction", only the numbers of a session reach the coach, not its words.
+export const isOld = t => !!S.ai.since && t < S.ai.since;
+const wTitle = w => isOld(w.start) ? (w.exercises?.length ? 'Lift' : 'Cardio') : w.title;
+const eName = (w, e) => { const n = exById(e.exId).name; return isOld(w.start) && n !== e.exId ? n : e.name; }; // the current name, which the athlete may have cleaned up
 const playbook = () => (S.ai.playbook || '').trim().slice(0, 4000);
 const exNote = id => (S.exInfo[id]?.note || '').trim().slice(0, 240);
 const avoided = () => Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid);
@@ -112,7 +119,7 @@ const avoided = () => Object.keys(S.exInfo).filter(id => S.exInfo[id].avoid);
 // How the athlete said a session went (lifting or cardio), as typed after logging it.
 const wuTxt = w => { const k = w.warmup, m = k?.mantra; return !k ? '' : `, warm-up (${k.name} ${k.min} min planned) ${k.skipped ? 'skipped' : k.unmarked ? 'not marked done or skipped' : `done, ${Math.max(1, Math.round(k.done / 60))} min`}${m ? `, mantra said ${m.said}x${m.skipped ? `, skipped ${m.skipped}` : ''}` : ''}`; };
 const rampTxt = e => e.ramp ? ` {${e.ramp} ramp set${e.ramp > 1 ? 's' : ''} first}` : '';
-const postTxt = w => w.post && (w.post.effort || w.post.tags?.length || w.post.notes) ? ` || POST-SESSION: ${[w.post.effort && `felt ${({ easy: 'too easy', right: 'about right', hard: 'hard', crushed: 'crushed' })[w.post.effort]}`, w.post.tags?.length && `conditions: ${w.post.tags.join(', ')}`, w.post.notes && `notes: "${w.post.notes.slice(0, 600)}"`].filter(Boolean).join('; ')}` : '';
+const postTxt = w => { const b = w.post ? [w.post.effort && `felt ${({ easy: 'too easy', right: 'about right', hard: 'hard', crushed: 'crushed' })[w.post.effort]}`, w.post.tags?.length && `conditions: ${w.post.tags.join(', ')}`, w.post.notes && !isOld(w.start) && `notes: "${w.post.notes.slice(0, 600)}"`].filter(Boolean) : []; return b.length ? ` || POST-SESSION: ${b.join('; ')}` : ''; };
 // What the athlete typed in as eaten so far today (Today check-in), for how fed they are going in.
 const clockAt = t => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 const macros = f => `${+f.kcal > 0 ? `${Math.round(f.kcal)} kcal` : 'calories not given'}${[['p', 'protein'], ['c', 'carbs'], ['f', 'fat']].filter(([k]) => +f[k] > 0).map(([k, n]) => `, ${n} ${Math.round(f[k])} g`).join('')}`;
@@ -123,7 +130,6 @@ export const foodTxt = (f, at = Date.now()) => {
   return [has && macros(f), last].filter(Boolean).join('; ');
 };
 // ---------- mantras, as a coach who heard every line would know them ----------
-const dayTxt = t => new Date(t).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 const tagOf = f => f === 'felt' ? 'FELT' : f === 'read' ? 'READ' : 'untagged';
 // One line's reading: the athlete's tag, the app's two scores against their usual, how hard it was to get out.
 function lineTxt(t, felt, tries, log) {
@@ -161,10 +167,12 @@ export function mantraTxt() {
   const per = ws.map(w => {
     const xs = scored.filter(x => x.r.w === w); if (!xs.length) return null;
     const m = k => { const v = xs.map(x => x.u[k]).filter(v => v != null); return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : '?'; };
-    return `${dayTxt(w.start)} ${w.title}: tone ${m('index')}, confidence ${m('conf')}, ${xs.filter(x => x.r.felt === 'felt').length} felt / ${xs.filter(x => x.r.felt === 'read').length} read of ${xs.length}`;
+    return `${dayTxt(w.start)} ${wTitle(w)}: tone ${m('index')}, confidence ${m('conf')}, ${xs.filter(x => x.r.felt === 'felt').length} felt / ${xs.filter(x => x.r.felt === 'read').length} read of ${xs.length}`;
   }).filter(Boolean);
   if (per.length) L.push(`- Per session: ${per.join(' | ')}`);
-  L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.wu ? `${r.w.title}, warm-up` : r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${r.s.line || (r.s.mantra !== 'skipped' && r.s.mantra) || r.e.mantra || '(line not kept)'}"` : `"${r.s?.line || r.t?.line || (r.s?.said !== 'said' && r.s?.said) || '(line not kept)'}" — ${lineTxt(r.t, r.felt, r.tries, log)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
+  const before = rows.filter(r => isOld(r.w.start)).length; rows.splice(0, rows.length, ...rows.filter(r => !isOld(r.w.start)));
+  if (before) L.push(`- ${before} line${before > 1 ? 's' : ''} from before the athlete changed direction on ${dayTxt(S.ai.since)} count in the numbers above; their words are left out.`);
+  if (rows.length) L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.wu ? `${r.w.title}, warm-up` : r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${r.s.line || (r.s.mantra !== 'skipped' && r.s.mantra) || r.e.mantra || '(line not kept)'}"` : `"${r.s?.line || r.t?.line || (r.s?.said !== 'said' && r.s?.said) || '(line not kept)'}" — ${lineTxt(r.t, r.felt, r.tries, log)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
   return L.join('\n');
 }
 
@@ -190,8 +198,8 @@ export function buildContext(checkin) {
     L.push(`RECENT SESSIONS (oldest first; Rx = what the app prescribed, then what was actually done as weight x reps @RIR, ${u}):`);
     for (const w of ws) {
       const st = workoutStats(w), day = new Date(w.start).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-      if (w.cardio) { const c = w.cardio; L.push(`- ${day}: ${w.title} (cardio) — ${fmt(c.min)} min${c.dist ? `, ${c.dist} mi` : ''}${c.incline ? `, incline ${c.incline}%` : ''}${c.speed ? `, ${c.speed} mph` : ''}${c.hr ? `, avg HR ${c.hr}` : ''}${c.cal ? `, ${c.cal} active kcal` : ''}${c.mantra ? `, mantra said ${c.mantra.said}x${c.mantra.skipped ? `, skipped ${c.mantra.skipped}` : ''}` : ''}${c.plan ? ` || PLANNED: ${c.plan.name || c.plan.kind} ${fmt(c.plan.min)} min${c.plan.rx ? ` (${c.plan.rx})` : ''}; GOT THROUGH ${c.done ? `${fmt(Math.round(c.done.sec / 6) / 10)} min, ${c.done.segs}/${c.plan.segs} segments${c.plan.hard ? `, ${c.done.hard}/${c.plan.hard} hard intervals` : ''}` : '?'}` : ''}${postTxt(w)}`); continue; }
-      L.push(`- ${day}: ${w.title} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}${foodTxt(w.checkin?.food, w.start) ? `, eaten before: ${foodTxt(w.checkin.food, w.start)}` : ''}${wuTxt(w)}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${e.name}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''}${rampTxt(e)} ${setsTxt(e)}${e.comment ? ` {athlete note: ${e.comment}}` : ''}${e.coached?.length ? ` {targets changed mid-session by the coach: ${e.coached.map(c => `after set ${c.si + 1}: ${c.say}`).join(' / ')}}` : ''}`).join('; ')}${(() => { const all = w.exercises.flatMap(e => e.sets).filter(x => x.mantra), k = all.filter(x => x.mantra === 'skipped').length; return k ? ` {mantra skipped on ${k} of ${all.length} sets}` : ''; })()}${postTxt(w)}`);
+      if (w.cardio) { const c = w.cardio; L.push(`- ${day}: ${wTitle(w)} (cardio) — ${fmt(c.min)} min${c.dist ? `, ${c.dist} mi` : ''}${c.incline ? `, incline ${c.incline}%` : ''}${c.speed ? `, ${c.speed} mph` : ''}${c.hr ? `, avg HR ${c.hr}` : ''}${c.cal ? `, ${c.cal} active kcal` : ''}${c.mantra ? `, mantra said ${c.mantra.said}x${c.mantra.skipped ? `, skipped ${c.mantra.skipped}` : ''}` : ''}${c.plan ? ` || PLANNED: ${c.plan.name || c.plan.kind} ${fmt(c.plan.min)} min${c.plan.rx ? ` (${c.plan.rx})` : ''}; GOT THROUGH ${c.done ? `${fmt(Math.round(c.done.sec / 6) / 10)} min, ${c.done.segs}/${c.plan.segs} segments${c.plan.hard ? `, ${c.done.hard}/${c.plan.hard} hard intervals` : ''}` : '?'}` : ''}${postTxt(w)}`); continue; }
+      L.push(`- ${day}: ${wTitle(w)} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}${foodTxt(w.checkin?.food, w.start) ? `, eaten before: ${foodTxt(w.checkin.food, w.start)}` : ''}${wuTxt(w)}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${eName(w, e)}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''}${rampTxt(e)} ${setsTxt(e)}${e.comment && !isOld(w.start) ? ` {athlete note: ${e.comment}}` : ''}${e.coached?.length && !isOld(w.start) ? ` {targets changed mid-session by the coach: ${e.coached.map(c => `after set ${c.si + 1}: ${c.say}`).join(' / ')}}` : ''}`).join('; ')}${(() => { const all = w.exercises.flatMap(e => e.sets).filter(x => x.mantra), k = all.filter(x => x.mantra === 'skipped').length; return k ? ` {mantra skipped on ${k} of ${all.length} sets}` : ''; })()}${postTxt(w)}`);
     }
   } else L.push('RECENT SESSIONS: none logged yet.');
   const top = trainedExercises().slice(0, 8).map(({ ex }) => {

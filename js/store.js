@@ -25,7 +25,7 @@ function defaults() {
     gear: { barWeight: 45, ezWeight: 25, plates: '45,35,25,10,5,2.5', dbStep: 5 },
     barPref: {},          // exId → 'oly' | 'ez'
     equipInfo: {},        // equipment id → { max, note }: load ceilings and quirks the coach must respect
-    ai: { key: '', model: 'anthropic/claude-sonnet-5.5', tone: 'blunt', instructions: '', live: 'button', liveModel: '', playbook: '', playbookAt: 0, bookModel: '', spend: {} },
+    ai: { key: '', model: 'anthropic/claude-sonnet-5.5', tone: 'blunt', instructions: '', live: 'button', liveModel: '', playbook: '', playbookAt: 0, bookModel: '', spend: {}, since: 0 }, // since: the last "new direction"; the coach reads only numbers from before it
     mantra: { on: true, text: 'I will do this', auto: true, model: '', imgs: [], echo: true, gap: 5, cardioGap: 45, voice: 'i' }, // line said out loud before each set; set/lift mantras from the coach override it
     exInfo: {},           // exercise id → { note, avoid, muscles: {primary, secondary} }: setup notes, lifts ruled out, your muscle corrections
     today: null,          // today's check-in
@@ -91,6 +91,8 @@ const fixMuscles = e => { const m = S.exInfo?.[e.id]?.muscles; return m ? { ...e
 export const allExercises = () => [...EXERCISES, ...S.customExercises].map(fixMuscles);
 let idx = null, idxN = -1, idxV = -1, musVer = 0;
 export function setMuscles(id, m) { const x = S.exInfo[id] || (S.exInfo[id] = {}); if (m) x.muscles = { primary: m.primary, secondary: [...new Set(m.secondary)].filter(k => k !== m.primary) }; else delete x.muscles; musVer++; }
+// After a custom exercise is renamed: cached lookups rebuild.
+export function exercisesChanged() { musVer++; }
 export function exById(id) {
   if (!idx || idxN !== S.customExercises.length || idxV !== musVer) { idx = new Map(allExercises().map(e => [e.id, e])); idxN = S.customExercises.length; idxV = musVer; }
   return idx.get(id) || { id, name: id, primary: 'back', secondary: [], equip: [], kind: 'i', pattern: id, load: 'machine' };
@@ -102,7 +104,7 @@ export function findExercise(name) {
   return allExercises().find(e => norm(e.name) === n) || null;
 }
 export function addCustomExercise(ex) {
-  const found = findExercise(ex.name);
+  const found = findExercise(ex.name) || allExercises().find(e => e.id === 'c-' + slug(ex.name)) || null; // also by id: a renamed one keeps its old id
   if (found) return found;
   const e = { id: 'c-' + slug(ex.name), name: ex.name.trim(), primary: ex.primary, secondary: ex.secondary || [], equip: ex.equip || [], kind: ex.kind || 'i', pattern: 'c-' + slug(ex.name), load: ex.load || 'machine', custom: true };
   S.customExercises.push(e);

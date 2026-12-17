@@ -64,7 +64,8 @@ Everything lives in one object, `S`, saved as JSON in localStorage under `hyper.
 - `profile` (units, experience, `daysPerWeek` = weekly lift target, `sessionMin`, body `notes`), `equipment`,
   `gear` (bar weights, plates like `45x2`, dumbbell step), `equipInfo` (per-equipment `max` load and quirks).
 - `ai`: OpenRouter `key`, `model` (the coach), `tone`, `instructions` (standing instructions, up to 4000 chars),
-  `live` (set-by-set mode: off/button/auto), `liveModel`, `playbook`, `playbookAt`, `bookModel`, `spend`.
+  `live` (set-by-set mode: off/button/auto), `liveModel`, `playbook`, `playbookAt`, `bookModel`, `spend`, `since`
+  (the last "new direction", see below; 0 = none).
 - `mantra`: `on`, `text` (default line), `auto` (listen when rest ends), `model` (transcription override),
   `imgs` (photo ids), `seen` (deck state), `echo`, `gap`, `cardioGap`, `voice` (`'i'` or `'you'`).
 - `exInfo[exId]`: `note` (standing per-lift note every model reads), `avoid` (ruled out), `muscles` (the owner's
@@ -165,6 +166,8 @@ turns extended thinking off (or low) for the between-set calls.
 3. Tone, mantra paragraph (mantra wording comes from their standing instructions), the workout JSON format.
 4. `--- ATHLETE DATA ---` then `buildContext(checkin)`.
 
+With a "new direction" set, `rulesTop()` also says so, right under the instructions (see "New direction").
+
 Effective precedence: **standing instructions > today's note > playbook > the app's principles.**
 `liveCoach` uses the same `rulesTop()` at the top of its system message.
 
@@ -215,6 +218,23 @@ and its replacement, left/right handling, recoverable volume, what to do when a 
 by "Write it from my log", which sends the whole context to `bookModel` (meant to be the strongest model, since it
 runs rarely). Revising keeps rules the owner evidently wrote. It rides along in every coach call (builds, chat,
 debriefs, set-by-set). Nothing rewrites it automatically.
+
+### New direction (`S.ai.since`)
+
+When the owner changes goal or mantra style, old words kept pulling the coach back (old lines, session titles and
+notes, its own mid-set comments, chat, per-lift notes, the playbook, names of exercises it invented). You → Coach →
+"New direction" (`dirSheet()` in `js/app.js`) sets `S.ai.since` to now. Before that time the coach gets the
+**numbers only**: `isOld(t)`, `wTitle(w)` ("Lift"/"Cardio"), `eName` (the exercise's current name) in `js/ai.js`;
+recent sessions drop athlete notes, coach comments and post-session notes; `mantraTxt()` keeps old lines in the
+counts and voice stats but drops their words; chat messages without `at` or older than `since` stay on screen,
+dimmed under a divider, and are not sent. `rulesTop()` tells the model the date and to take goals, tone and line
+wording only from the instructions and what came after. Nothing is deleted, and Undo sets `since` back to 0.
+The same sheet lists every saved text the coach still reads, to keep, edit or clear by hand: instructions, playbook,
+default mantra, per-lift notes, template lines, invented exercise names (rename keeps the id; `addCustomExercise`
+also matches by id so the old name maps to the renamed one; `exercisesChanged()` refreshes the lookup cache), and a
+built draft or planned cardio. Nothing is cleared automatically: one note can mix setup worth keeping with an old
+instruction. Tested on DeepSeek: with "warrior" sessions before the reset and calm instructions after, none of the
+old words reached the prompt and the new lines were all calm.
 
 ### Removed on purpose: split numbers/words coach
 
