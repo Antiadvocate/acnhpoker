@@ -81,13 +81,13 @@ data in a migration; their log is the whole value of the app.
 
 `S.workouts` items: `{ id, title, source ('coach'|'quick'|'template'|'custom'|'cardio'), rationale, start, end,
 checkin (snapshot), planned, warmup?, exercises: [{ exId, name, repRange, rir, restSec, note, hint, plan, mantra, ramp,
-sets: [{ w, r, t, rir, rl, rr, done, said, img, mantra, tone, felt, tries }] }], post: { effort, tags, notes }, deload?, cardio? }`.
+sets: [{ w, r, t, rir, rl, rr, done, said, line, img, mantra, tone, felt, tries }] }], post: { effort, tags, notes }, deload?, cardio? }`.
 `warmup` is the general warm-up as planned plus what happened (`done` seconds, `skipped`, or `unmarked`; `lines`, the
 coach's line count; `mantra: { said, skipped, tones }` like cardio's); while it runs, its mantra state is
 `S.active.warmup.tm` (kept off the warm-up itself because `skipped`/`end` mean other things there); `ramp` is
 how many ramp-up sets the lift asked for. `finish()` copies sets field by field: a new per-set field must be added
 there or it is lost when the workout is logged (this once dropped `tone`/`felt`/`tries`).
-`set.said` is the heard text, or `'skipped'`. `set.tone` is the measured voice of the line that passed (with the line's
+`set.said` is the heard text, or `'skipped'`; `set.line` is the line that was asked (voiced), stored when it is said or skipped. While active, `set.mantra` is the coach's line for the set; once logged it is only a `'said'`/`'skipped'` flag, so `said` and `line` are copied too (they once were not, and the coach and the count lost every lift line after a finish; `load()` restores `said` from the flag and `line` from `tone.line` for old logs). `set.tone` is the measured voice of the line that passed (with the line's
 text), `set.felt` the owner's tag (`'felt'`/`'read'`) and `set.tries` how many checks it took; for cardio the same objects (with `felt` inside) are in `activeCardio.tones`, then
 `cardio.mantra.tones` once logged. Per-side reps `rl`/`rr`: the weaker side becomes `r`.
 
@@ -247,7 +247,7 @@ Before each set the owner says a line out loud; the set stays locked until the p
 - **Echo:** the clip that passed is cleaned with RNNoise and loops every `gap` seconds through the set
   (`echoPlayer`: an `<audio>` element looping a WAV with the gap baked in, so it keeps playing when the app is in the
   background; `UIBackgroundModes audio` is set in the IPA). A chime plays when a mantra is due.
-- **Count:** the mantra box shows how many times a mantra has been said, across sets and cardio.
+- **Count:** the mantra box shows whether this exact line is new or how often it was said before (`saidLines()`, matched with `normalize()` on the first 160 characters, since `tone.line` keeps 160), then the total of all mantras said across sets, warm-ups and cardio. Keep the two apart: the coach writes a new line most sets, and a bare total next to a new line reads as that line's count.
 - **Tone (felt or read).** The owner wants to learn to tell a line that was felt from one that was only read, by
   ear, the way they listen to mantras in their sangha: the sound and its harmonics, not the words. After a line passes,
   `measureTone()` (`js/tone.js`) analyses the *raw* clip (not the RNNoise one, which strips harmonics) at 16 kHz.

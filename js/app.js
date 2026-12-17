@@ -5,7 +5,7 @@ import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, gene
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, sparkline, ladder, bestKey, initCharts } from './charts.js';
 import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, haptic, shareFile, healthConnect, healthPull } from './native.js';
-import { mantraFor, voiced, needsMantra, record, transcribe, matches, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
+import { mantraFor, voiced, needsMantra, record, transcribe, matches, normalize, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
 import { cleanClip, echoPlayer, chime, unlockAudio } from './voice.js';
 import { measureTone, toneVsUsual, toneLog, feltVsRead, MEASURES } from './tone.js';
 import { addPhotos, loadPhoto, photoUrl, removePhoto, randomPhoto } from './photos.js';
@@ -297,7 +297,7 @@ function mantraBox(e, ei, si) {
   const say = `<p class="say">“${esc(line)}”</p>`, skip = '<button class="link dim" data-a="mantraSkip" data-ei="' + ei + '" data-si="' + si + '">Skip</button>';
   const go = l => `<button class="btn primary sm" data-a="mantraGo" data-ei="${ei}" data-si="${si}">${l}</button>`;
   const body = {
-    idle: `<div class="eyebrow acc">Before set ${si + 1}, say it${saidTxt()}</div>${say}<div class="row">${go('Say it')}${skip}</div>`,
+    idle: `<div class="eyebrow acc">Before set ${si + 1}, say it${saidTxt(line)}</div>${say}<div class="row">${go('Say it')}${skip}</div>`,
     opening: `<div class="eyebrow"><span class="spin"></span> Opening mic…</div>${say}<div class="row"><button class="btn ghost sm" data-a="mantraCancel">Cancel</button></div>`,
     listening: `<div class="eyebrow acc"><span class="dot"></span> Listening, go</div>${say}<div class="meter"><i id="mlevel${ei}"></i></div><div class="row"><button class="btn ghost sm" data-a="mantraCancel">Cancel</button></div>`,
     checking: `<div class="eyebrow acc"><span class="spin"></span> Checking</div>${say}`,
@@ -334,7 +334,7 @@ function frameHtml() {
   const status = { opening: '<span class="spin"></span> Opening mic…', listening: '<span class="dot"></span> Listening, go', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Go.', miss: m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything', error: esc(m.err) }[m.phase];
   const bg = url ? ` style="background-image:url('${url}')"` : '';
   return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
-    <span class="muted small">${esc(e.name)} · set ${m.si + 1}${saidTxt()}</span><p class="say">“${esc(mantraFor(e, s))}”</p><div class="mstat">${status}</div>
+    <span class="muted small">${esc(e.name)} · set ${m.si + 1}${saidTxt(mantraFor(e, s))}</span><p class="say">“${esc(mantraFor(e, s))}”</p><div class="mstat">${status}</div>
     ${m.phase === 'listening' ? `<div class="meter"><i id="mlevelf"></i></div>` : ''}
     <div class="row">${/miss|error/.test(m.phase) ? btn('mantraGo', 'Again', 'primary') + btn('mantraSkip', 'Skip', 'ghost') : /ok|rest/.test(m.phase) ? '' : btn('mantraCancel', 'Not yet', 'ghost') + btn('mantraSkip', 'Skip', 'ghost')}</div></div>${m.phase === 'rest' ? restStrip(m, s) : ''}</div>`;
 }
@@ -354,7 +354,7 @@ const PR_NAME = { hnr: 'clarity', harm: 'richness', wob: 'steadiness', snd: 'sou
 function toneTxt(t) {
   if (!t) return '<span class="muted small tone">Tagged. Not enough voiced sound in that clip to measure its tone.</span>';
   const u = toneVsUsual(t);
-  if (u.learning != null) return `<span class="muted small tone">Tagged. Learning your voice on this mic: ${u.learning} of ${u.need} lines heard.</span>`;
+  if (u.learning != null) return `<span class="muted small tone">Tagged. Learning your voice on this mic: ${u.learning} of ${u.need} measured mantras so far.</span>`;
   const part = g => MEASURES.filter(m => m.g === g && u.pr[m.k] != null).map(m => `${PR_NAME[m.k]} ${u.pr[m.k]}`).join(' · ');
   return `<span class="muted small tone">Tone <b>${u.index ?? '–'}</b> · Confidence <b>${u.conf ?? '–'}</b> (50 is your usual)<br>Sound: ${part('tone')}<br>Delivery: ${part('conf')}</span>`;
 }
@@ -383,7 +383,7 @@ async function listenFor(ei, si) {
     const heard = await transcribe(clip);
     if (S.active?.id !== id || s.said) return;
     if (!matches(heard, line)) return set('miss', { heard });
-    s.said = heard.slice(0, 400); save(); haptic('ok');
+    s.said = heard.slice(0, 400); s.line = line; save(); haptic('ok');
     measureTone(clip, actx, line).then(t => { if (!t || S.active?.id !== id) return; s.tone = t; save(); if (!ui.mg) paintMantra(ei); });
     if (s.img) set('ok'); else toast('Heard it. Go.', 1600);
     const first = S.mantra.echo ? startEcho(clip, () => S.active?.id !== id || s.done || ui.view !== 'workout') : null;
@@ -431,13 +431,25 @@ const cGap = () => +S.mantra.cardioGap || 45;
 const cElapsed = c => ((c.end || Date.now()) - c.start) / 1000;
 // The line for the next mantra: the coach's lines in order (repeating), else the athlete's own mantra.
 const cLine = c => voiced(c.lines?.length ? c.lines[(c.said + c.skipped) % c.lines.length] : S.mantra.text.trim());
-// Evidence for the line: every time it was said out loud and the set or interval followed.
-function saidCount() {
-  let n = 0;
-  for (const w of [...S.workouts, S.active].filter(Boolean)) { for (const e of w.exercises || []) for (const s of e.sets || []) if (s.said && s.said !== 'skipped') n++; n += (+w.cardio?.mantra?.said || 0) + (+(w.warmup?.mantra?.said ?? w.warmup?.tm?.said) || 0); }
-  return n + (+S.activeCardio?.said || 0);
+// Every line said out loud so far, as text: lift sets (the line asked, kept when the set is logged) and the timed
+// mantra's measured lines. Plus the total said, including timed lines that were never measured.
+function saidLines() {
+  const lines = []; let n = 0;
+  for (const w of [...S.workouts, S.active].filter(Boolean)) {
+    for (const e of w.exercises || []) for (const s of e.sets || []) if (s.said && s.said !== 'skipped') { n++; const l = s.line || s.tone?.line; if (l) lines.push(l); }
+    n += (+w.cardio?.mantra?.said || 0) + (+(w.warmup?.mantra?.said ?? w.warmup?.tm?.said) || 0);
+    for (const t of [...(w.cardio?.mantra?.tones || []), ...(w.warmup?.mantra?.tones || w.warmup?.tm?.tones || [])]) if (t.line) lines.push(t.line);
+  }
+  if (S.activeCardio) { n += +S.activeCardio.said || 0; for (const t of S.activeCardio.tones || []) if (t.line) lines.push(t.line); }
+  return { n, lines };
 }
-const saidTxt = () => { const n = saidCount(); return n ? ` · said ${n} time${n > 1 ? 's' : ''} so far` : ''; };
+const lineKey = l => normalize(String(l).slice(0, 160)); // measured lines keep their first 160 characters
+// "new line" or how often this exact line has been said, then the running total of all mantras.
+const saidTxt = line => {
+  const { n, lines } = saidLines(); if (!n) return '';
+  const k = line ? lines.filter(l => lineKey(l) === lineKey(line)).length : 0;
+  return `${line ? ` · ${k ? `this line said ${k}× before` : 'new line'}` : ''} · ${n} mantra${n > 1 ? 's' : ''} said in all`;
+};
 const cRx = k => [k.where, k.min && `${k.min} min`, k.incline && `incline ${k.incline}%`, k.speed && `${k.speed} mph`].filter(Boolean).join(' · ');
 const segWhat = x => [x.speed && `${x.speed} mph`, x.incline && `${x.incline}%`].filter(Boolean).join(' · ');
 const segRx = segs => segs.map(x => `${x.label} ${clock(x.sec)}${x.speed ? ` @${x.speed}` : ''}${x.incline ? `/${x.incline}%` : ''}`).join(', ').slice(0, 400);
@@ -521,7 +533,7 @@ function cframeHtml() {
   const url = c.img ? photoUrl(c.img) : '', bg = url ? ` style="background-image:url('${url}')"` : '', wu = isWu(c) && S.active.warmup, sa = wu ? null : segAt(c, cElapsed(c));
   const status = { opening: '<span class="spin"></span> Opening mic…', listening: '<span class="dot"></span> Listening, go', checking: '<span class="spin"></span> Checking', ok: 'Heard it. Keep going.', miss: `${m.heard ? `Heard “${esc(m.heard)}”` : 'Didn\'t catch anything'} · listening again`, error: esc(m.err) }[m.phase];
   return `<div class="mframe ${m.phase}"><div class="mblur"${bg}></div><div class="mimg"${bg}></div><div class="mshade"></div><div class="mtext">
-    <span class="muted small">${wu ? `Warm-up · ${esc(wu.name)} · <span id="wuleft2" class="num">${clock(Math.max(0, (wu.end - Date.now()) / 1000))}</span> left` : `${esc(c.plan?.name || CKIND[c.kind])} · <span id="cel2" class="num">${clock(cElapsed(c))}</span>${sa?.seg ? ` · ${esc(sa.seg.label)} <span id="segleft2" class="num">${clock(sa.left)}</span>` : ''}`}${saidTxt()}</span><p class="say">“${esc(c.line || cLine(c))}”</p><div class="mstat">${status}</div>
+    <span class="muted small">${wu ? `Warm-up · ${esc(wu.name)} · <span id="wuleft2" class="num">${clock(Math.max(0, (wu.end - Date.now()) / 1000))}</span> left` : `${esc(c.plan?.name || CKIND[c.kind])} · <span id="cel2" class="num">${clock(cElapsed(c))}</span>${sa?.seg ? ` · ${esc(sa.seg.label)} <span id="segleft2" class="num">${clock(sa.left)}</span>` : ''}`}${saidTxt(c.line || cLine(c))}</span><p class="say">“${esc(c.line || cLine(c))}”</p><div class="mstat">${status}</div>
     ${m.phase === 'listening' ? '<div class="meter"><i id="mlevelc"></i></div>' : ''}
     <div class="row">${m.phase === 'error' ? '<button class="btn primary" data-a="cardioAgain">Try again</button>' : ''}${m.phase === 'ok' ? '' : '<button class="btn ghost" data-a="cardioSkip">Skip</button>'}</div></div></div>`;
 }
@@ -1112,7 +1124,7 @@ const A = {
   cfelt(el) { const c = tmc() || S.active?.warmup?.tm, t = c?.tones?.at(-1); if (!t) return; t.felt = t.felt === el.dataset.v ? null : el.dataset.v; save(); if (S.active?.warmup?.tm === c) paintWu(); else render(); },
   mantraCancel() { cancelListen(); ui.mg = null; S.active?.exercises.forEach((e, i) => paintMantra(i)); paintFrame(); },
   async mantraImgDel(el) { await removePhoto(el.dataset.id); render(); },
-  mantraSkip(el) { cancelListen(); document.body.classList.remove('lock'); const s = S.active.exercises[el.dataset.ei].sets[el.dataset.si]; s.said = 'skipped'; ui.mg = null; save(); render(); },
+  mantraSkip(el) { cancelListen(); document.body.classList.remove('lock'); const e = S.active.exercises[el.dataset.ei], s = e.sets[el.dataset.si]; s.line = mantraFor(e, s); s.said = 'skipped'; ui.mg = null; save(); render(); },
   liveAsk(el) { const e = S.active.exercises[el.dataset.ei], si = e.sets.map(s => s.done).lastIndexOf(true); if (si >= 0 && !e.live?.loading) askLive(e, si); },
   liveDismiss(el) { const e = S.active.exercises[el.dataset.ei]; delete e.live; save(); paintLive(e); },
   liveApply(el) {
@@ -1186,7 +1198,7 @@ const A = {
   cancelWorkout() { if (!confirm('Discard this workout? Nothing from it will be saved.')) return; if (ui.cm) { cancelListen(); ui.cm = null; } S.active = null; ui.view = null; save(); render(); },
   finish() {
     const w = S.active, undone = w.exercises.reduce((a, e) => a + e.sets.filter(s => !s.done).length, 0);
-    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.ramp ? { ramp: e.ramp } : {}), ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(({ w, r, rir, rl, rr, said, tone, felt, tries }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}), ...(said ? { mantra: said === 'skipped' ? 'skipped' : 'said' } : {}), ...(tone ? { tone } : {}), ...(felt ? { felt } : {}), ...(tries > 1 ? { tries } : {}) })) })).filter(e => e.sets.length);
+    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.ramp ? { ramp: e.ramp } : {}), ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(s => ({ ...s, line: s.said ? s.line || s.tone?.line || mantraFor(e, s) : '' })).map(({ w, r, rir, rl, rr, said, line, tone, felt, tries }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}), ...(said ? { mantra: said === 'skipped' ? 'skipped' : 'said', said, line } : {}), ...(tone ? { tone } : {}), ...(felt ? { felt } : {}), ...(tries > 1 ? { tries } : {}) })) })).filter(e => e.sets.length);
     if (!exs.length) { if (confirm('Nothing logged. Discard this workout?')) { S.active = null; ui.view = null; save(); render(); } return; }
     if (undone && !confirm(`${undone} set${undone > 1 ? 's' : ''} not checked off. Finish anyway?`)) return;
     const prs = exs.map(e => { const from = bestE1rm(e.exId), to = Math.max(...e.sets.map(s => e1rm(s.w, s.r))); return from > 0 && to > from + 0.01 ? { name: e.name, from: Math.round(from), to: Math.round(to) } : null; }).filter(Boolean);

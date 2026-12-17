@@ -63,6 +63,12 @@ function load() {
   const vi = (d.ai.voiceInstructions || '').trim();
   if (vi && !(d.ai.instructions || '').includes(vi)) d.ai.instructions = [(d.ai.instructions || '').trim(), vi].filter(Boolean).join('\n');
   delete d.ai.voiceInstructions; delete d.ai.numModel;
+  // Logged sets used to keep only a said/skipped flag in `mantra`, so the coach and the count lost every lift line once a
+  // workout was finished. Give them `said` back from the flag and `line` from the measured tone, where it was kept.
+  for (const w of d.workouts || []) for (const e of w.exercises || []) for (const s of e.sets || []) {
+    if ((s.mantra === 'said' || s.mantra === 'skipped') && !s.said) s.said = s.mantra;
+    if (s.said && s.said !== 'skipped' && !s.line && s.tone?.line) s.line = s.tone.line;
+  }
   return d;
 }
 

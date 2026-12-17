@@ -164,7 +164,7 @@ export function mantraTxt() {
     return `${dayTxt(w.start)} ${w.title}: tone ${m('index')}, confidence ${m('conf')}, ${xs.filter(x => x.r.felt === 'felt').length} felt / ${xs.filter(x => x.r.felt === 'read').length} read of ${xs.length}`;
   }).filter(Boolean);
   if (per.length) L.push(`- Per session: ${per.join(' | ')}`);
-  L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.wu ? `${r.w.title}, warm-up` : r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${(r.s.mantra || r.e.mantra || '').slice(0, 400)}"` : `"${(r.t?.line || r.s?.said || '').slice(0, 400)}" — ${lineTxt(r.t, r.felt, r.tries, log)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
+  L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.wu ? `${r.w.title}, warm-up` : r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${r.s.line || (r.s.mantra !== 'skipped' && r.s.mantra) || r.e.mantra || '(line not kept)'}"` : `"${r.s?.line || r.t?.line || (r.s?.said !== 'said' && r.s?.said) || '(line not kept)'}" — ${lineTxt(r.t, r.felt, r.tries, log)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
   return L.join('\n');
 }
 
@@ -414,7 +414,7 @@ export async function writePlaybook() {
 function liveMantra(w, e, s) {
   if (!S.mantra.on) return [];
   const log = toneLog(), out = [];
-  if (s.said) out.push(`MANTRA BEFORE THIS SET: ${s.said === 'skipped' ? 'skipped' : `"${(s.tone?.line || s.said).slice(0, 400)}" — ${lineTxt(s.tone, s.felt, s.tries, log)}`}`);
+  if (s.said) out.push(`MANTRA BEFORE THIS SET: ${s.said === 'skipped' ? 'skipped' : `"${s.line || s.tone?.line || s.said}" — ${lineTxt(s.tone, s.felt, s.tries, log)}`}`);
   const earlier = w.exercises.flatMap(x => x.sets.map((q, k) => ({ x, q, k }))).filter(o => o.q.said && o.q !== s && o.q.done);
   if (earlier.length) out.push(`EARLIER LINES THIS SESSION (tag; tone/confidence vs usual): ${earlier.slice(-10).map(({ x, q, k }) => { const u = q.tone && toneVsUsual(q.tone, log); return `${x.name} set ${k + 1}: ${q.said === 'skipped' ? 'skipped' : `${tagOf(q.felt)}${u && u.index != null ? ` ${u.index}/${u.conf ?? '?'}` : ''}`}`; }).join('; ')}`);
   return out;
