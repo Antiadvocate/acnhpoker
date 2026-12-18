@@ -115,7 +115,10 @@ export function progression(exId, repRange, n = 3) {
 }
 
 export function makeExercise(exId, n, repRange, rir, restSec, note = '', weight = null) {
-  const ex = exById(exId), p = progression(exId, repRange, n);
+  const ex = exById(exId);
+  if (ex.kind === 'practice') return { exId, name: ex.name, repRange: [1, 1], rir: null, restSec, note,
+    sets: Array.from({ length: n }, () => ({ w: '', r: '', rir: null, done: false })) };
+  const p = progression(exId, repRange, n);
   // Guard on the coach's load, whatever model wrote it: never heavier after missed or unfinished sets,
   // at most one step up after a merely solid session, two after beating the range.
   let guard = '';
@@ -187,7 +190,7 @@ export function generateLocal(checkin) {
   let left = Math.max(5, Math.min(28, Math.round((time - 5) / perSet * eF * sF * cF * fF) + (capOK && cap0.completion >= 0.98 && energy >= 3 && felt !== 'crushed' && felt !== 'hard' ? 1 : 0) + (felt === 'easy' ? 1 : 0)));
   const budget = left;
   const cap = focus === 'full' ? 5 : ['upper', 'lower'].includes(focus) ? 7 : 9;
-  const pool = allExercises().filter(e => isAvailable(e) && !S.exInfo[e.id]?.avoid);
+  const pool = allExercises().filter(e => e.kind !== 'practice' && isAvailable(e) && !S.exInfo[e.id]?.avoid);
   const used = {}; // staples: lifts you actually do keep getting picked, so progress is measurable
   for (const w of lifts().filter(w => w.start > Date.now() - 120 * DAY)) for (const e of w.exercises) if (doneSets(e).length) used[e.exId] = (used[e.exId] || 0) + 1;
   const alloc = {}, usedPat = new Set(), usedId = new Set(), dead = new Set(), plan = [];

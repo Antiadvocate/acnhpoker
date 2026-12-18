@@ -27,3 +27,11 @@ Repo Settings → Pages → Deploy from a branch → pick the branch, folder `/ 
 ## Run locally
 
     python3 -m http.server 8000
+
+## Practice sets
+
+In Today → Templates → New, add an exercise and choose **Practice** when creating it. Write instructions and one line per set. Tap the exercise’s ⋯ during a workout to automatically append two or three sets to lifting plans every time, or until you have logged two or three sessions in the last seven days. Existing entries in a plan take precedence. Empty workouts and cardio-only sessions stay manual.
+
+Under You → Mantra, turn on **Require distinct lines** for lift and practice sets. Review set lines in the workout to fix missing or repeated prompts. Skip still records a skip. Warm-up and cardio use their own timed prompts. Progress shows practice attendance separately from lifting volume.
+
+Names, notes, instructions and session data can be included in coach requests to OpenRouter. Voice checks send audio for transcription. Use manual logging with voice off and avoid coach calls for material you want to keep on-device.

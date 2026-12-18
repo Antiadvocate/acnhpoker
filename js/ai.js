@@ -1,6 +1,6 @@
 // OpenRouter: model list, streaming chat, and the coach's view of your data.
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, guessMuscle, guessLoad } from './data.js';
-import { S, DAY, dayKey, weekFrom, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, muscleHits, targets, exerciseSeries, trainedExercises, latestWeight, capacity, lastPerf, loadCap, plateStock, maxBarLoad, sideGaps } from './store.js';
+import { practiceWeek, isPractice, S, DAY, dayKey, weekFrom, fmt, allExercises, isAvailable, exById, findExercise, addCustomExercise, doneSets, lifts, workoutStats, muscleVolume, muscleHits, targets, exerciseSeries, trainedExercises, latestWeight, capacity, lastPerf, loadCap, plateStock, maxBarLoad, sideGaps } from './store.js';
 import { makeExercise, estMinutes, needMap, increment, trainingFlags, weekPace } from './engine.js';
 import { nutritionView } from './nutrition.js';
 import { toneLog, toneVsUsual, feltVsRead } from './tone.js';
@@ -81,7 +81,7 @@ export async function chat(messages, { onToken, json = false, signal, model, kin
 const sides = s => +s.rl > 0 || +s.rr > 0 ? `(L${s.rl || '?'}/R${s.rr || '?'})` : '';
 // The athlete's notes on single sets (words: left out from before a new direction).
 const setNotesTxt = (e, w) => { const n = isOld(w.start) ? [] : e.sets.map((s, i) => (s.note || '').trim() && `set ${i + 1}: "${s.note.trim()}"`).filter(Boolean); return n.length ? ` {athlete's notes on sets: ${n.join('; ')}}` : ''; };
-const setsTxt = ex => doneSets(ex).map(s => `${fmt(s.w) || 'BW'}x${s.r}${sides(s)}${s.rir != null ? `@${s.rir}` : ''}`).join(',');
+const setsTxt = ex => exById(ex.exId).kind === 'practice' ? doneSets(ex).length + ' practice sets' : doneSets(ex).map(s => `${fmt(s.w) || 'BW'}x${s.r}${sides(s)}${s.rir != null ? `@${s.rir}` : ''}`).join(',');
 
 // Equipment with the athlete's own limits and quirks attached; shared by every prompt.
 export function equipmentTxt() {
@@ -252,8 +252,17 @@ export function buildContext(checkin) {
   const mt = mantraTxt(); if (mt) L.push(mt);
   const lifts28 = lifts().filter(w => w.start > now - 28 * DAY).length;
   L.push(`ADHERENCE: ${lifts28} lifting sessions in the last 28 days; ${lifts().length} logged all-time.`);
+  for (const x of S.customExercises.filter(x => x.kind === 'practice')) {
+    const f = S.exInfo[x.id];
+    if (!f?.frequency || f.avoid) continue;
+    const n = practiceWeek(x.id).sessions;
+    if (f.frequency === 'always' || n < +f.frequency)
+      L.push(`Finish lifting workouts with "${x.name}" (type practice, ${+f.rounds || 2} sets). Already logged ${n} sessions in 7 days.`);
+  }
+  L.push('For a non-lifting drill use "type":"practice" in the exercise object with sets, note and optional set_mantras. No weight, reps, RIR or ramp. Use the athlete’s feedback to vary drills when requested.');
+  if (S.mantra.on && S.mantra.unique) L.push('Supply set_mantras with one distinct nonempty line per set across the entire workout, including practice. Never repeat a line.');
   if (S.templates.length) L.push(`SAVED TEMPLATES: ${S.templates.map(t => `${t.name} [${t.exercises.map(e => `${e.sets}x ${exById(e.exId).name}`).join(', ')}]`).join(' | ')}`);
-  L.push(`EXERCISE MENU (available with this equipment; use these exact names when one fits): ${allExercises().filter(e => isAvailable(e) && !S.exInfo[e.id]?.avoid).map(e => e.name).join('; ')}`);
+  L.push(`EXERCISE MENU (available with this equipment; use these exact names when one fits): ${allExercises().filter(e => isAvailable(e) && !S.exInfo[e.id]?.avoid).map(e => e.name + (e.kind === 'practice' ? ' (practice)' : '')).join('; ')}`);
   return L.join('\n');
 }
 
@@ -343,7 +352,7 @@ export function planToWorkout(j, source = 'coach') {
     if (!e || !e.name) continue;
     let ex = findExercise(e.name);
     if (!ex) {
-      const primary = MUSCLES.some(m => m.id === e.muscle) ? e.muscle : guessMuscle(e.name);
+      const primary = e.type === 'practice' ? 'practice' : MUSCLES.some(m => m.id === e.muscle) ? e.muscle : guessMuscle(e.name);
       const ok = m => MUSCLES.some(x => x.id === m), secondary = (Array.isArray(e.also) ? e.also : []).filter(m => ok(m) && m !== primary).slice(0, 4);
       ex = addCustomExercise({ name: String(e.name).slice(0, 60), primary, secondary, load: guessLoad(e.name), kind: secondary.length ? 'c' : 'i' });
     }
@@ -353,7 +362,7 @@ export function planToWorkout(j, source = 'coach') {
     const line = x => typeof x === 'string' && x.trim() ? prose(x, LINE_MAX) : '';
     if (line(e.mantra)) item.mantra = line(e.mantra);
     if (Array.isArray(e.set_mantras)) item.sets.forEach((s, i) => { if (line(e.set_mantras[i])) s.mantra = line(e.set_mantras[i]); });
-    const ramp = clamp(e.ramp, 0, 4, 0); if (ramp) item.ramp = ramp;
+    const ramp = clamp(e.ramp, 0, 4, 0); if (ramp && ex.kind !== 'practice') item.ramp = ramp;
     exercises.push(item);
   }
   const cardio = normCardio(j.cardio), warmup = exercises.length ? normWarmup(j.warmup) : null;
@@ -448,6 +457,7 @@ export function livePrompt(w, ei, si, note) {
   const row = (x, i) => {
     const todo = x.sets.map((q, k) => ({ q, k })).filter(o => !o.q.done), c = loadCap(exById(x.exId));
     const line = q => (x === e || note?.scope === 'all') && S.mantra.on && !q.said ? ` line "${q.mantra || x.mantra || S.mantra.text || ''}"` : '';
+    if (isPractice(x)) return `${i+1}. ${x.name} practice, no load or reps. ${x.sets.map((q,k) => 'Set ' + (k+1) + (q.done ? ' done' : line(q)) + nt(q)).join(', ')}`;
     return `${i + 1}. ${x.name} [Rx ${x.plan ? `${x.plan.n}x${x.plan.w ? x.plan.w + 'x' : ''}${x.plan.lo}-${x.plan.hi}` : `${x.sets.length}x${x.repRange[0]}-${x.repRange[1]}`} @RIR ${x.rir}, rest ${x.restSec}s${isFinite(c) ? `, max load ${fmt(c)}` : ''}] done: ${x.sets.filter(q => q.done).map(st).join(', ') || 'none'}; remaining: ${todo.map(o => `set ${o.k + 1} ${fmt(o.q.w) || '?'}x${o.q.t || x.repRange.join('-')}${line(o.q)}${nt(o.q)}`).join(', ') || 'none'}`;
   };
   const L = [

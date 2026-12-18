@@ -481,3 +481,7 @@ Never put model identifiers in commits or code comments beyond the model ids the
   possible next step.
 - The offline quick builder always builds a lift if pressed; the header can still say walk.
 - `dayCall` is unused by the UI.
+
+## Practice and set lines
+
+Custom exercises with kind `practice` are completion-only. The coach can create them with `type: "practice"`. A completed round stores r=1 with no load for log compatibility. lifts() excludes them from strength metrics. exInfo.frequency and rounds control automatic additions at the start of nonempty lifting plans. practiceWeek counts sessions with completed sets over seven local dates. Templates keep lines by index. History reuses line, never the said/skipped status, and respects the direction cutoff. mantra.unique checks the voiced, normalized lines before recording and logging. Test with `node tests/practice.mjs` using Node 24 and simulated browser controls.

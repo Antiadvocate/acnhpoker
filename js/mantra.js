@@ -9,7 +9,7 @@ export const MANTRA_MODEL = 'qwen/qwen3-asr-0.6b';   // cheapest and fastest tha
 const BACKUP_MODEL = 'openai/whisper-large-v3-turbo';  // same price, slower; used if the first is down
 
 // The line for this set: the set's own, else the lift's, else the athlete's default.
-export const mantraFor = (e, s) => voiced(String(s?.mantra || e?.mantra || S.mantra.text || '').trim());
+export const mantraFor = (e, s) => voiced(String(s?.mantra?.trim() || e?.mantra?.trim() || S.mantra.text || '').trim());
 
 // "Say it as: You …": first person turned to second, as a coach would say it to you.
 // Self-talk research leans this way (talking to yourself by name or as "you" steadies performance under pressure);

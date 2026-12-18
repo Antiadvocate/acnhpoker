@@ -81,6 +81,7 @@ export function replaceState(obj) {
   const d = load();
   for (const k of Object.keys(S)) delete S[k];
   Object.assign(S, d);
+  exercisesChanged();
 }
 export function exportState() { const c = JSON.parse(JSON.stringify(S)); c.ai.key = ''; return c; }
 
@@ -98,15 +99,18 @@ export function exById(id) {
   return idx.get(id) || { id, name: id, primary: 'back', secondary: [], equip: [], kind: 'i', pattern: id, load: 'machine' };
 }
 export const isAvailable = ex => ex.equip.every(t => S.equipment[t]);
-const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+const norm = s => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 export function findExercise(name) {
   const n = norm(name);
   return allExercises().find(e => norm(e.name) === n) || null;
 }
 export function addCustomExercise(ex) {
-  const found = findExercise(ex.name) || allExercises().find(e => e.id === 'c-' + slug(ex.name)) || null; // also by id: a renamed one keeps its old id
+  const found = findExercise(ex.name);
   if (found) return found;
-  const e = { id: 'c-' + slug(ex.name), name: ex.name.trim(), primary: ex.primary, secondary: ex.secondary || [], equip: ex.equip || [], kind: ex.kind || 'i', pattern: 'c-' + slug(ex.name), load: ex.load || 'machine', custom: true };
+  let id = 'c-' + (slug(ex.name) || uid());
+  if (allExercises().some(e => e.id === id)) id += '-' + uid();
+  const e = { id, name: ex.name.trim(), primary: ex.primary, secondary: ex.secondary || [], equip: ex.equip || [], kind: ex.kind || 'i', pattern: 'c-' + slug(ex.name), load: ex.load || 'machine', custom: true };
+  if (e.primary === 'practice') Object.assign(e, { kind: 'practice', load: 'bw', secondary: [] });
   S.customExercises.push(e);
   return e;
 }
@@ -131,7 +135,25 @@ export function loadCap(ex) {
 
 // ---------- workout analytics ----------
 export const doneSets = wex => wex.sets.filter(s => s.done && +s.r > 0);
-export const lifts = () => S.workouts.filter(w => w.exercises && w.exercises.length);
+// Practice belongs in session history, but never in strength progression or recovery.
+export const isPractice = e => exById(e.exId).kind === 'practice';
+export const lifts = () => S.workouts.flatMap(w => {
+  const xs = w.exercises || [];
+  if (!xs.length) return [];
+  if (!xs.some(isPractice)) return [w];
+  const exercises = xs.filter(e => !isPractice(e));
+  return exercises.length ? [{ ...w, exercises }] : [];
+});
+export function practiceWeek(id) {
+  const since = weekFrom();
+  let sessions = 0, sets = 0;
+  for (const w of S.workouts) {
+    if (w.start < since || w.start > Date.now()) continue;
+    const n = (w.exercises || []).reduce((a,e) => a + (e.exId === id ? doneSets(e).length : 0), 0);
+    if (n) { sessions++; sets += n; }
+  }
+  return { sessions, sets };
+}
 export const e1rm = (w, r) => (+w > 0 && +r > 0) ? +w * (1 + Math.min(+r, 15) / 30) : 0;
 
 export function workoutStats(w) {
@@ -143,7 +165,7 @@ export function workoutStats(w) {
 export function workoutMuscles(w) {
   const out = {};
   for (const ex of w.exercises || []) {
-    const n = doneSets(ex).length; if (!n) continue;
+    const n = doneSets(ex).length; if (!n || isPractice(ex)) continue;
     const e = exById(ex.exId);
     out[e.primary] = (out[e.primary] || 0) + n;
     for (const m of e.secondary) out[m] = (out[m] || 0) + n * 0.5;
