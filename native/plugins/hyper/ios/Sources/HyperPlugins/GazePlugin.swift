@@ -72,7 +72,7 @@ public class GazePlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegate {
         s.delegateQueue = queue
         s.delegate = self
         session = s
-        lastSent = 0
+        queue.async { self.lastSent = 0 }
         s.run(config, options: [.resetTracking, .removeExistingAnchors])
     }
 
@@ -100,10 +100,12 @@ public class GazePlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegate {
             var hit: [Double] = []
             if dir.z > 1e-5 {
                 let k = -from.z / dir.z
-                if k > 0 { hit = [Double(from.x + k * dir.x), Double(from.y + k * dir.y)] }
+                let x = from.x + k * dir.x, y = from.y + k * dir.y
+                if k > 0 && x.isFinite && y.isFinite { hit = [Double(x), Double(y)] }
             }
             out = ["face": true, "blink": [left, right], "hit": hit, "dist": Double(-from.z)]
         }
+        out["timeMs"] = now * 1000
         notifyListeners("gaze", data: out)
     }
 

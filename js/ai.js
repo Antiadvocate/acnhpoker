@@ -136,16 +136,17 @@ export const foodTxt = (f, at = Date.now()) => {
 const tagOf = f => f === 'felt' ? 'FELT' : f === 'read' ? 'READ' : 'untagged';
 // One line's reading: the athlete's tag, the app's two scores against their usual, how hard it was to get out.
 // gaze: the eye log of the rest after the line passed (while its picture held), when there is one.
+const shareEyes = () => S.mantra.eyes && !S.mantra.localEyes;
 function lineTxt(t, felt, tries, log, gaze) {
   const b = [tagOf(felt)], u = t && toneVsUsual(t, log);
   if (u && u.index != null) b.push(`tone ${u.index}, confidence ${u.conf ?? '?'} (end fall ${u.pr.fall ?? '?'}, quick start ${u.pr.lat ?? '?'}, pace ${u.pr.rate ?? '?'}, low pitch ${u.pr.f0 ?? '?'})`);
   else if (t) b.push('scores still calibrating');
   if (tries > 1) b.push(`${tries} tries before the phone heard it`);
   if (t?.lat != null) b.push(`started ${fmt(Math.round(t.lat * 10) / 10)}s after the cue`);
-  if (gaze) b.push(`then, while its picture held: ${gazeWords(gaze)}`);
+  if (shareEyes() && gaze) b.push(`then, while its picture held: ${gazeWords(gaze)}`);
   return b.join('; ');
 }
-const setResult = (e, s) => s.done && +s.r > 0 ? `then ${fmt(s.w) || 'BW'}x${s.r} vs target ${s.t || e.repRange.join('-')}${s.rir != null ? ` @RIR ${s.rir}` : ''}` : 'set not finished';
+const setResult = (e, s) => isPractice(e) ? (s.done ? 'practice completed' : 'practice pending') : s.done && +s.r > 0 ? `then ${fmt(s.w) || 'BW'}x${s.r} vs target ${s.t || e.repRange.join('-')}${s.rir != null ? ` @RIR ${s.rir}` : ''}` : 'set not finished';
 export function mantraTxt() {
   if (!S.mantra.on) return '';
   const now = Date.now(), log = toneLog(), rows = [];
@@ -157,9 +158,9 @@ export function mantraTxt() {
   }
   if (!rows.length) return '';
   const said = rows.filter(r => r.cardio || r.s.said !== 'skipped'), n = f => said.filter(r => (r.felt || null) === f).length;
-  const hit = r => !r.cardio && r.s.done && +r.s.r > 0 ? +r.s.r >= (+r.s.t || r.e.repRange[0]) : null;
+  const hit = r => !r.cardio && !isPractice(r.e) && r.s.done && +r.s.r > 0 ? +r.s.r >= (+r.s.t || r.e.repRange[0]) : null;
   const after = list => { const h = list.map(hit).filter(x => x != null); return h.length ? `${Math.round(100 * h.filter(Boolean).length / h.length)}% of ${h.length} sets reached the rep target` : 'no finished sets'; };
-  const L = [`MANTRAS (last 28 days). Before each set, and at intervals in timed cardio and in the warm-up before lifting, the athlete says a line out loud and the phone has to hear it. Computed by the app from their voice: TONE is the sound itself (clarity, harmonics, steadiness, how sustained); CONFIDENCE is the delivery cues research ties to sounding sure and committed (pitch falling at the end, a quick start after the cue, pace, lower pitch with range, loudness swing). Both are 0-100 against the athlete's own usual on the same microphone, 50 = usual, and both are an experiment. FELT/READ is the athlete's own ear, tagged while their voice played back, and it outranks both scores. EYES (lifts, when the athlete has mantra pictures): after the line passes, the picture holds through the rest while their voice plays back, and the phone's Face ID camera logs when their eyes left the picture or closed and for how long (blinks and glances under a second don't count). Eyes closed may be deliberate listening rather than drifting; read it with their tag and their instructions. Read this like a coach who heard every line: which lines landed and which were only read, whether the sets after them went differently, and what it says about where their head is today and over the weeks. Let it shape the lines you write next (what they say still follows the athlete's standing instructions), and name what you notice when it matters. The lines listed below show how each one landed; they are not wording to reuse. Write each new line fresh from the standing instructions and today, and don't repeat one of them word for word unless the instructions ask for repeats.`];
+  const L = [`MANTRAS (last 28 days). Before each set, and at intervals in timed cardio and in the warm-up before lifting, the athlete says a line out loud and the phone has to hear it. Computed by the app from their voice: TONE is the sound itself (clarity, harmonics, steadiness, how sustained); CONFIDENCE is the delivery cues research ties to sounding sure and committed (pitch falling at the end, a quick start after the cue, pace, lower pitch with range, loudness swing). Both are 0-100 against the athlete's own usual on the same microphone, 50 = usual, and both are an experiment. FELT/READ is the athlete's own ear, tagged while their voice played back, and it outranks both scores. Eye summaries estimate screen direction only. Coverage measures usable time. Long closures may be deliberate. Never infer motivation, arousal or a physiological response from voice, gaze or attendance. Read this like a coach who heard every line: which lines landed and which were only read, whether the sets after them went differently, and what it says about where their head is today and over the weeks. Let it shape the lines you write next (what they say still follows the athlete's standing instructions), and name what you notice when it matters. The lines listed below show how each one landed; they are not wording to reuse. Write each new line fresh from the standing instructions and today, and don't repeat one of them word for word unless the instructions ask for repeats.`];
   L.push(`- Said ${said.length}, skipped ${rows.length - said.length}. Tagged: ${n('felt')} felt, ${n('read')} read, ${n(null)} untagged.`);
   if (n('felt') || n('read')) L.push(`- Sets after FELT lines: ${after(said.filter(r => r.felt === 'felt'))}; after READ lines: ${after(said.filter(r => r.felt === 'read'))}; after untagged: ${after(said.filter(r => !r.felt))}.`);
   const scored = said.filter(r => r.t).map(r => ({ r, u: toneVsUsual(r.t, log) })).filter(x => x.u.index != null);
@@ -167,10 +168,11 @@ export function mantraTxt() {
     const split = k => { const has = scored.filter(x => x.u[k] != null); return `at or above usual: ${after(has.filter(x => x.u[k] >= 50).map(x => x.r))}; below: ${after(has.filter(x => x.u[k] < 50).map(x => x.r))}`; };
     L.push(`- Sets after lines with TONE ${split('index')}. With CONFIDENCE ${split('conf')}.`);
   }
-  const eyed = said.filter(r => r.s?.gaze);
+  const eyed = shareEyes() ? said.map(r => r.s?.gaze).filter(g => g?.version === 2 && g.coverage >= 70 && g.sec > 0) : [];
   if (eyed.length) {
-    const on = list => { const v = list.map(r => r.s.gaze.on); return v.length ? `${Math.round(v.reduce((a, b) => a + b, 0) / v.length)}% on average over ${v.length}` : 'none logged'; };
-    L.push(`- EYES while the picture held (${eyed.length} rests): on the picture ${on(eyed)}; FELT lines ${on(eyed.filter(r => r.felt === 'felt'))}, READ lines ${on(eyed.filter(r => r.felt === 'read'))}. Looked away ${eyed.reduce((a, r) => a + (r.s.gaze.away?.n || 0), 0)}×, closed ${eyed.reduce((a, r) => a + (r.s.gaze.closed?.n || 0), 0)}×, out of view ${eyed.reduce((a, r) => a + (r.s.gaze.gone?.n || 0), 0)}×. Sets after rests with eyes on 80%+: ${after(eyed.filter(r => r.s.gaze.on >= 80))}; under 80%: ${after(eyed.filter(r => r.s.gaze.on < 80))}.`);
+    const total = fn => eyed.reduce((sum,g) => sum + fn(g), 0);
+    const on = Math.round(total(g => g.on * g.sec) / total(g => g.sec));
+    L.push(`- EYES: ${eyed.length} picture holds with at least 70% coverage. Estimated screen gaze ${on}% weighted by measured time. Sustained looks away ${total(g => g.away.n)}, direct returns ${total(g => g.returns)}, sustained closures ${total(g => g.closed.n)}. Missing time is unknown.`);
   }
   const fr = feltVsRead(log);
   if (fr.measures.length) L.push(`- How felt lines differ from read ones in sound (${fr.felt} felt vs ${fr.read} read): ${fr.measures.filter(m => Math.abs(m.d) >= 0.3).map(m => `felt ${(m.d > 0) === m.up ? m.more : m.less} on ${m.name.toLowerCase()} (${Math.abs(m.d).toFixed(1)} SD)`).join('; ') || 'no measure differs yet'}${fr.guess ? `. From the sound alone the app sorts ${fr.guess.right} of ${fr.guess.of} tagged lines the way the athlete did (always guessing their commoner tag: ${fr.guess.chance}%)` : ''}.`);
@@ -444,6 +446,11 @@ function liveMantra(w, e, s) {
   if (s.said) out.push(`MANTRA BEFORE THIS SET: ${s.said === 'skipped' ? 'skipped' : `"${s.line || s.tone?.line || s.said}" — ${lineTxt(s.tone, s.felt, s.tries, log, s.gaze)}`}`);
   const earlier = w.exercises.flatMap(x => x.sets.map((q, k) => ({ x, q, k }))).filter(o => o.q.said && o.q !== s && o.q.done);
   if (earlier.length) out.push(`EARLIER LINES THIS SESSION (tag; tone/confidence vs usual): ${earlier.slice(-10).map(({ x, q, k }) => { const u = q.tone && toneVsUsual(q.tone, log); return `${x.name} set ${k + 1}: ${q.said === 'skipped' ? 'skipped' : `${tagOf(q.felt)}${u && u.index != null ? ` ${u.index}/${u.conf ?? '?'}` : ''}`}`; }).join('; ')}`);
+  if (shareEyes()) {
+    const recent = earlier.filter(o => o.q.gaze).slice(-3);
+    for (const {x,q,k} of recent) out.push(`Earlier screen estimate, ${x.name} set ${k+1}: ${gazeWords(q.gaze,{short:true})}`);
+    if (s.gaze || recent.length) out.push('Gaze estimates only screen direction. Missing time is unknown. Do not infer attention or a physical response.');
+  }
   return out;
 }
 // note: { text, scope: 'lift' | 'all' } when the athlete wrote a note on set si and asked for the rest of the lift,

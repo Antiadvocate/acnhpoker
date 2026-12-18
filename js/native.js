@@ -101,22 +101,34 @@ export async function healthPull(days) {
 // ---------- eyes on the mantra picture: the Face ID camera, through Hyper's own plugin (native/plugins/gaze) ----------
 // onSample gets about ten readings a second ({ face, blink, hit, dist }); js/gaze.js turns them into the eye log.
 // Resolves { ok } or { ok: false, reason: 'browser' | 'unsupported' | 'denied' | 'unavailable' (an older build) }.
-let gazeSub = null;
-export async function gazeStart(onSample) {
-  if (!isNative) return { ok: false, reason: 'browser' };
-  try {
-    await gazeStop();
-    const G = plug('Gaze');
-    gazeSub = await G.addListener('gaze', onSample);
-    const r = await G.start();
-    if (!r?.ok) await gazeStop();
-    return r?.ok ? { ok: true } : { ok: false, reason: r?.reason || 'unavailable' };
-  } catch { await gazeStop(); return { ok: false, reason: 'unavailable' }; }
+// Serialize plugin calls so a delayed permission response cannot reopen a closed test
+// or remove a newer workout's listener. Ignore callbacks immediately on cancellation.
+let gazeSub = null, generation = 0, pending = Promise.resolve();
+async function releaseCamera() {
+  const sub = gazeSub; gazeSub = null;
+  try { await sub?.remove?.(); } catch { /* already gone */ }
+  if (isNative) try { await plug('Gaze').stop(); } catch { /* old build */ }
 }
-export async function gazeStop() {
-  const s = gazeSub; gazeSub = null;
-  try { await s?.remove?.(); } catch { /* gone */ }
-  if (isNative) try { await plug('Gaze').stop(); } catch { /* an older build without the plugin */ }
+export function gazeStart(onSample) {
+  if (!isNative) return Promise.resolve({ ok: false, reason: 'browser' });
+  const token = ++generation;
+  return pending = pending.then(async () => {
+    await releaseCamera();
+    if (token !== generation) return { ok: false, reason: 'cancelled' };
+    try {
+      const G = plug('Gaze');
+      gazeSub = await G.addListener('gaze', x => { if (token === generation) onSample(x); });
+      if (token !== generation) { await releaseCamera(); return { ok: false, reason: 'cancelled' }; }
+      const r = await G.start();
+      if (r?.ok && token === generation) return { ok: true };
+      await releaseCamera();
+      return { ok: false, reason: r?.reason || 'cancelled' };
+    } catch { await releaseCamera(); return { ok: false, reason: 'unavailable' }; }
+  });
+}
+export function gazeStop() {
+  generation++;
+  return pending = pending.then(releaseCamera);
 }
 
 // ---------- the microphone after a trip away from the app ----------

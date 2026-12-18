@@ -373,12 +373,27 @@ function paintMantra(ei) {
   el.innerHTML = si >= 0 ? mantraSlot(e, ei, si) : '';
   paintFrame();
 }
+let eyeSession = null, eyeTestActive = false;
+function endEyeTest() {
+  if (eyeTestActive) {
+    eyeTestActive = false; gazeStop();
+    const label = $('#eyeState');
+    if (label) label.textContent = 'Camera stopped. Reopen the test to resume.';
+  }
+}
+function stopEyes() {
+  endEyeTest();
+  eyeSession?.stop();
+  eyeSession = null;
+}
 async function listenFor(ei, si) {
   const w = S.active, e = w?.exercises[ei], s = e?.sets[si];
   if (!needsMantra(e, s) || listening() || lineIssues().has(s)) return;
   stopEcho();
   const id = w.id, line = mantraFor(e, s), set = (phase, x = {}) => { ui.mg = { ei, si, phase, ...x }; paintMantra(ei); };
-  if (S.mantra.imgs.length && !S.mantra.imgs.includes(s.img)) { s.img = randomPhoto(); await loadPhoto(s.img); }
+  if (S.mantra.imgs.length && !S.mantra.imgs.includes(s.img)) s.img = randomPhoto();
+  if (s.img && (!S.mantra.imgs.includes(s.img) || !await loadPhoto(s.img))) delete s.img;
+  if (S.active !== w || s.said || document.hidden) return;
   if (!S.ai.key) return set('error', { err: 'Add your OpenRouter key under You to check it by voice' });
   set('opening');
   try {
@@ -397,9 +412,16 @@ async function listenFor(ei, si) {
     const first = S.mantra.echo ? startEcho(clip, () => S.active?.id !== id || s.done || ui.view !== 'workout') : null;
     if (s.img) {
       // The eye log runs while the picture holds: when the eyes left it or closed, kept on the set (s.gaze).
-      const eyes = S.mantra.eyes ? watchEyes() : null;
-      await holdThenFade(first, set, () => ui.mg?.si === si && ui.mg.ei === ei, () => S.active?.id === id && !!S.active.timer && Date.now() < S.active.timer.end);
-      const g = eyes?.stop();
+      const still = () => S.active === w && ui.view === 'workout' && ui.mg?.si === si && ui.mg.ei === ei;
+      const eyes = S.mantra.eyes && !document.hidden && photoUrl(s.img) && still() ? watchEyes() : null;
+      eyeSession = eyes;
+      let g;
+      try {
+        await holdThenFade(first, set, still, () => still() && !!w.timer && Date.now() < w.timer.end);
+      } finally {
+        g = eyes?.stop();
+        if (eyeSession === eyes) eyeSession = null;
+      }
       if (g && S.active?.id === id) { s.gaze = g; save(); }
       else if (eyes?.fail && eyes.fail !== 'browser' && ui.eyeWarned !== eyes.fail) { ui.eyeWarned = eyes.fail; toast(GAZE_WHY[eyes.fail], 4000); }
     }
@@ -947,7 +969,8 @@ function vYou() {
     <button class="check ${S.mantra.echo ? 'on' : ''}" data-a="toggle" data-path="mantra.echo"><i></i>Play it back in my voice through the set</button>
     ${S.mantra.echo ? `<div class="field"><span>Seconds between replays</span>${chips('mantra.gap', [[3, '3'], [5, '5'], [8, '8'], [12, '12'], [20, '20']], S.mantra.gap)}<span class="muted small">The clip that just passed, with room noise stripped out on the phone, replays until you tick the set off, or in timed cardio until the next mantra.</span></div>` : ''}
     <button class="check ${S.mantra.eyes ? 'on' : ''}" data-a="toggle" data-path="mantra.eyes"><i></i>Log when my eyes leave the picture or close</button>
-    ${S.mantra.eyes ? `<div class="field"><span class="muted small">While a mantra picture holds through the rest, the Face ID camera notes each time you look away for more than a moment, close your eyes, or move out of view, and how long. Blinks and quick glances don't count. Only those moments are kept, on the set; no image is recorded or sent. You see it under the set, and the coach reads it. iPhone app only, with the phone facing you.</span>${isNative ? '<button class="btn sm" data-a="eyeTest">Test it</button>' : ''}</div>` : ''}
+    ${S.mantra.eyes ? `<div class="field"><span class="muted small">Hold the iPhone upright, facing you. During a lift or practice picture after voice verification, Hyper estimates screen gaze, looks away, returns and eye closure. It excludes missing face readings. No camera images or gaze coordinates are saved. When sharing is on, coaching requests include summaries via OpenRouter. Turning it off stops future eye log summaries.</span>
+    <button class="check ${!S.mantra.localEyes ? 'on' : ''}" data-a="toggle" data-path="mantra.localEyes"><i></i>Share eye summaries with the coach</button>${isNative ? '<button class="btn sm" data-a="eyeTest">Test it</button>' : ''}</div>` : ''}
     <label class="field"><span>Transcription model</span><input data-bind="mantra.model" value="${esc(S.mantra.model)}" placeholder="${MANTRA_MODEL}" autocomplete="off" autocapitalize="off"></label>
     <div class="field"><span>Mantra pictures</span>
       <div class="phgrid">${S.mantra.imgs.map(id => `<div class="ph"><img data-pid="${esc(id)}" alt=""><button data-a="mantraImgDel" data-id="${esc(id)}" aria-label="Remove picture">×</button></div>`).join('')}
@@ -997,8 +1020,8 @@ function render() {
   tick();
 }
 
-function openSheet(html) { const s = $('#sheet'); s.innerHTML = `<div class="backdrop" data-a="closeSheet"></div><div class="panel"><div class="grab"></div>${html}</div>`; s.classList.add('on'); document.body.classList.add('lock'); }
-function closeSheet() { $('#sheet').classList.remove('on'); $('#sheet').innerHTML = ''; document.body.classList.remove('lock'); }
+function openSheet(html) { endEyeTest(); const s = $('#sheet'); s.innerHTML = `<div class="backdrop" data-a="closeSheet"></div><div class="panel"><div class="grab"></div>${html}</div>`; s.classList.add('on'); document.body.classList.add('lock'); }
+function closeSheet() { endEyeTest(); $('#sheet').classList.remove('on'); $('#sheet').innerHTML = ''; document.body.classList.remove('lock'); }
 
 // ================= timer / audio =================
 let actx;
@@ -1114,7 +1137,7 @@ function historySheet(id) {
   const st = workoutStats(w);
   openSheet(`<div class="eyebrow">${dateLabel(w.start)} · ${new Date(w.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div><h2>${esc(w.title)}</h2>
   ${w.cardio ? `<p>${cardioTxt(w.cardio)}</p>` : `<p class="muted small">${st.minutes} min · ${st.sets} sets · ${Math.round(st.volume).toLocaleString()} ${U()}${w.checkin?.energy ? ` · energy ${w.checkin.energy}/5` : ''}</p>
-  ${w.exercises.map(e => `<div class="hx"><b>${esc(e.name)}</b>${measures.includes(e.checkIn?.metric) ? `<span class="muted small">${e.checkIn.metric} · before ${e.checkIn.before ?? '—'} · after ${e.checkIn.after ?? '—'}</span>` : ''}${e.comment ? `<span class="note">${esc(e.comment)}</span>` : ''}${e.plan ? `<span class="muted small">Asked for ${e.plan.n} × ${e.plan.w ? fmt(e.plan.w) + ' × ' : ''}${e.plan.lo}–${e.plan.hi} · ${verdict(e)}</span>` : ''}${e.sets.map((s, i) => `<div class="hs"><span class="muted">${i + 1}</span><span>${isPractice(e) ? 'Practice complete' : `${fmt(s.w) || 'BW'} × ${s.r}`}${+s.rl > 0 && +s.rr > 0 ? ` <small class="muted">L ${s.rl} · R ${s.rr}</small>` : ''}${s.rir != null ? ` <small class="muted">RIR ${s.rir}</small>` : ''}${s.gaze ? ` <small class="muted">eyes ${s.gaze.on}%</small>` : ''}</span><span class="muted small">${+s.w ? 'e1RM ' + Math.round(e1rm(s.w, s.r)) : ''}</span></div>${s.note ? `<span class="note small">Set ${i + 1}: ${esc(s.note)}</span>` : ''}`).join('')}</div>`).join('')}
+  ${w.exercises.map(e => `<div class="hx"><b>${esc(e.name)}</b>${measures.includes(e.checkIn?.metric) ? `<span class="muted small">${e.checkIn.metric} · before ${e.checkIn.before ?? '—'} · after ${e.checkIn.after ?? '—'}</span>` : ''}${e.comment ? `<span class="note">${esc(e.comment)}</span>` : ''}${e.plan ? `<span class="muted small">Asked for ${e.plan.n} × ${e.plan.w ? fmt(e.plan.w) + ' × ' : ''}${e.plan.lo}–${e.plan.hi} · ${verdict(e)}</span>` : ''}${e.sets.map((s, i) => `<div class="hs"><span class="muted">${i + 1}</span><span>${isPractice(e) ? 'Practice complete' : `${fmt(s.w) || 'BW'} × ${s.r}`}${+s.rl > 0 && +s.rr > 0 ? ` <small class="muted">L ${s.rl} · R ${s.rr}</small>` : ''}${s.rir != null ? ` <small class="muted">RIR ${s.rir}</small>` : ''}${s.gaze ? ` <small class="muted">${esc(gazeWords(s.gaze, {short:true}))}</small>` : ''}</span><span class="muted small">${+s.w ? 'e1RM ' + Math.round(e1rm(s.w, s.r)) : ''}</span></div>${s.note ? `<span class="note small">Set ${i + 1}: ${esc(s.note)}</span>` : ''}`).join('')}</div>`).join('')}
   ${postForm(w)}
   <div class="row"><button class="btn" data-a="histRepeat" data-id="${w.id}">Do it again</button><button class="btn" data-a="histTpl" data-id="${w.id}">Save as template</button></div>`}
   <button class="btn ghost wide danger" data-a="histDel" data-id="${w.id}">Delete session</button>`);
@@ -1405,16 +1428,16 @@ const A = {
   },
   async eyeTest() {
     const words = { on: 'On the screen', away: 'Looking away', closed: 'Eyes closed', gone: "Can't see your face" };
-    openSheet(`<div class="eyebrow">Eye log</div><h2>Test it</h2><p class="muted small">Hold the phone where it sits during rest. Look at it, look across the room, close your eyes for a second, turn away. The words should follow you. Blinks and quick glances don't count in the real log.</p>
+    openSheet(`<div class="eyebrow">Eye log</div><h2>Test it</h2><p class="muted small">Hold the phone where it sits during rest. Look at it, look across the room, close your eyes for a second, turn away. The words should follow you. Quick glances and blinks change the measured time but only sustained movements count as events.</p>
       <div class="eyelive"><b id="eyeState">Starting the camera…</b><span class="muted small num" id="eyeNum"></span></div><button class="btn wide" data-a="closeSheet">Done</button>`);
-    let off = false;
+    eyeTestActive = true;
     const r = await gazeStart(x => {
-      const a = $('#eyeState'); if (!a) { if (!off) { off = true; gazeStop(); } return; }
-      a.textContent = words[classify(x)];
+      const a = $('#eyeState'); if (!a) return endEyeTest();
+      a.textContent = x.error ? 'Tracking interrupted' : words[classify(x)];
       const n = $('#eyeNum'), cm = v => Math.round(v * 100);
       if (n) n.textContent = x.face ? `${x.hit?.length ? `gaze ${cm(Math.abs(x.hit[0]))} cm ${x.hit[0] < 0 ? 'left' : 'right'} of the camera, ${cm(Math.abs(x.hit[1]))} cm ${x.hit[1] < 0 ? 'below' : 'above'} it` : 'gaze not toward the phone'} · ${cm(x.dist || 0)} cm away · lids ${Math.round((x.blink?.[0] || 0) * 100)}/${Math.round((x.blink?.[1] || 0) * 100)}` : '';
     });
-    if (!r.ok) { const a = $('#eyeState'); if (a) a.textContent = GAZE_WHY[r.reason] || 'Eye log unavailable.'; }
+    if (!r.ok && r.reason !== 'cancelled') { const a = $('#eyeState'); if (a) a.textContent = GAZE_WHY[r.reason] || 'Eye log unavailable.'; }
   },
   startDraft() { const d = S.draft; if (startPlan(d)) { S.draft = null; save(); } },
   draftTpl() { S.templates.push(planToTpl(S.draft)); save(); render(); toast('Saved to templates'); },
@@ -1627,8 +1650,8 @@ document.addEventListener('focusin', e => { if (e.target.matches?.('.set input')
 // Leaving the app: let go of the mic at once (iOS interrupts a capture left open in the background, and the next one
 // could come back dead) and reset the audio route before the next listen.
 function micAway() { markAway(); if (ui.mg && /opening|listening/.test(ui.mg.phase)) cancelListen(); }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') micAway(); cardioAway(document.visibilityState !== 'visible'); if (document.visibilityState === 'visible') { keepAwake(); tick(); if (syncNutrition() && ui.tab === 'today' && !ui.view && !$('#sheet').classList.contains('on')) render(); } else save(); });
-window.addEventListener('pagehide', save);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') { micAway(); stopEyes(); } cardioAway(document.visibilityState !== 'visible'); if (document.visibilityState === 'visible') { keepAwake(); tick(); if (syncNutrition() && ui.tab === 'today' && !ui.view && !$('#sheet').classList.contains('on')) render(); } else save(); });
+window.addEventListener('pagehide', () => { stopEyes(); save(); });
 
 for (const e of S.active?.exercises || []) if (e.live?.loading) delete e.live; // a call that died with the page
 navigator.storage?.persist?.().catch(() => {}); // ask the browser not to evict the log
