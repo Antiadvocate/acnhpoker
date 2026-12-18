@@ -54,7 +54,7 @@ js/importers.js         Strong CSV and Withings CSV import
 js/charts.js            one-hue charts: line chart (new-best dots), sparkline, rep ladder; tap/hover readout
 js/vendor/rnnoise/      RNNoise WebAssembly (Apache-2.0)
 native/                 Capacitor project inputs: package.json, capacitor.config.json, App.entitlements, icon
-native/plugins/gaze/    Hyper's own Capacitor plugin (Swift, ARKit face tracking) feeding js/gaze.js
+native/plugins/hyper/   Hyper's own Capacitor plugins (Swift): Gaze (ARKit face tracking, feeds js/gaze.js), HyperMic
 .github/workflows/ios.yml   builds and publishes the IPA
 ```
 
@@ -209,7 +209,7 @@ wording still coming from the standing instructions.
   ramp sets and changeovers against the time available. Tested on DeepSeek: a cold 6 am legs day got an 8 min walk
   plus drills and 3/2/0/0 ramp sets; a warm evening arm pump after a walk got none.
 - `dayCall(checkin)`: quick lift/cardio/rest answer (kept for the API; the Today screen uses `generateAI`).
-- `liveCoach(w, ei, si, note)`: set-by-set. Small prompt (instructions, playbook, equipment, check-in, this session
+- `liveCoach(w, ei, si, note)`: set-by-set (messages built by `livePrompt`). Small prompt (instructions, playbook, equipment, check-in, this session
   with every set note, last time on this lift, the set just logged, the mantra before it and this session's earlier
   lines) so it is fast and cheap enough for every set; returns what to say and new targets for the remaining sets and
   later lifts, and may give a remaining set a new `mantra` line, which Apply writes onto the set. Runs on
@@ -243,11 +243,18 @@ notes, its own mid-set comments, chat, per-lift notes, the playbook, names of ex
 recent sessions drop athlete notes, coach comments and post-session notes; `mantraTxt()` keeps old lines in the
 counts and voice stats but drops their words; chat messages without `at` or older than `since` stay on screen,
 dimmed under a divider, and are not sent. `rulesTop()` tells the model the date and to take goals, tone and line
-wording only from the instructions and what came after. Nothing is deleted, and Undo sets `since` back to 0.
+wording only from the instructions and what came after. Nothing is deleted, and Undo sets `since` back to 0. Also hidden from before `since`: warm-up names, cardio plan names
+and prescriptions, set notes (also in "last time on this lift" in the set-by-set prompt). `mantraTxt` tells the coach
+the listed lines show how each landed and are not wording to reuse.
 The same sheet lists every saved text the coach still reads, to keep, edit or clear by hand: instructions, playbook,
 default mantra, per-lift notes, template lines, invented exercise names (rename keeps the id; `addCustomExercise`
 also matches by id so the old name maps to the renamed one; `exercisesChanged()` refreshes the lookup cache), and a
-built draft or planned cardio. Nothing is cleared automatically: one note can mix setup worth keeping with an old
+built draft or planned cardio, body notes, and a workout in progress built before the cut-off (Clear lines). **Find it**
+(`dirFind`) takes a few words of a line the owner keeps seeing and searches exactly what the coach is sent now
+(`systemPrompt`, `livePrompt` for the workout in progress, the chat that is sent), naming the prompt section, and
+everything saved on the phone, saying whether the coach reads each one. The leak probe that found the gaps above:
+seed old sessions with a marker word in every text field, set `since`, capture every request body (fetch override)
+from `generateAI`, `dayCall`, `writePlaybook`, chat and `liveCoach`, and search them. Nothing is cleared automatically: one note can mix setup worth keeping with an old
 instruction. Tested on DeepSeek: with "warrior" sessions before the reset and calm instructions after, none of the
 old words reached the prompt and the new lines were all calm.
 
@@ -309,7 +316,7 @@ Before each set the owner says a line out loud; the set stays locked until the p
   (the owner asked for this): `mantraTxt()` in `js/ai.js` (see "What the coach sees").
 - **Eye log** (`S.mantra.eyes`, iPhone app only): while a lift's picture holds after its line passed (`holdThenFade`,
   through the rest), `watchEyes()` (`js/gaze.js`) runs the Face ID camera through Hyper's own Capacitor plugin
-  (`native/plugins/gaze`, ARKit face tracking, ~10 readings/s, lowest frame rate). Each reading is sorted by
+  (`native/plugins/hyper`, ARKit face tracking, ~10 readings/s, lowest frame rate). Each reading is sorted by
   `classify()`: eyes closed (both lids past ~0.6), out of view (no face), on the picture (line of sight crosses the
   screen's plane inside a generous oval round the screen; face gaze is only good to a few cm, a look away lands tens of
   cm out) or away. A state counts as a moment only after `GAZE_MIN` (away 0.7 s, closed 0.5 s, gone 1 s), so blinks and
@@ -401,13 +408,21 @@ entries to Info.plist, builds unsigned, ad-hoc signs with the HealthKit entitlem
 
 `js/native.js` (`isNative`) adds Apple Health (weight, sleep, cardio, resting HR, HRV; read-only), lock-screen
 rest and cardio alerts, share-sheet backup export, and the eye log (`gazeStart`/`gazeStop`). Every function is a no-op
-in a browser. Hyper's own plugin lives in `native/plugins/gaze` (package.json with a `capacitor.ios` field, a
-Package.swift, Swift under `ios/Sources/GazePlugin`); `native/package.json` depends on it as `file:./plugins/gaze`, and
-`npx cap sync` adds it to the generated SPM package and `packageClassList` like any npm plugin. Swift can't be built
-in the cloud container: only the macOS CI run proves it compiles.
+in a browser. Hyper's own plugins live in `native/plugins/hyper` (package.json with a `capacitor.ios` field, a
+Package.swift, Swift under `ios/Sources/HyperPlugins`: `GazePlugin` (JS name `Gaze`) and `MicPlugin` (`HyperMic`));
+`native/package.json` depends on it as `file:./plugins/hyper`, and `npx cap sync` adds it to the generated SPM package
+and lists every `@objc(...)` plugin class in `packageClassList`. `native/.gitignore` ignores `/ios/` (the generated
+project) only: an unanchored `ios/` once kept the plugin's Swift out of git. Swift can't be built in the cloud
+container: only the macOS CI run proves it compiles.
 
 iOS WKWebView quirks this code already handles; keep them in mind:
 - MediaRecorder `onstop` may never fire; waits are capped.
+- Leaving the app can leave the mic dead on return (with Bluetooth headphones, until the headset was reconnected).
+  On leaving, `micAway()` releases a lift listen in progress and `markAway()` flags it; the next `record()` first calls
+  `micReset()` (the `HyperMic` plugin: app audio session up as play-and-record with Bluetooth mics, prefer the headset's
+  mic, then deactivate with notifyOthersOnDeactivation, what a reconnect does), and a capture that still comes back
+  dead is reset and reopened once, then reported as a silent mic, not "didn't catch anything". Whether the native
+  reset is what revives it could only be checked on the phone.
 - A second `getUserMedia` mutes the previous track; a mic can come back dead. Hence the dead-mic retry and
   releasing the stream immediately on abort.
 - Audio must be unlocked by a user gesture (`unlockAudio` on pointerdown). Web Audio stops in the background;

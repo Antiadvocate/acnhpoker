@@ -1,12 +1,12 @@
 import { MUSCLES, MUSCLE_NAME, EQUIPMENT, SESSION_TYPES } from './data.js';
 import { S, save, saveSoon, replaceState, exportState, exercisesChanged, DAY, uid, dayKey, dayStart, weekFrom, fmt, allExercises, exById, isAvailable, addCustomExercise, doneSets, lifts, e1rm, workoutStats, workoutMuscles, muscleVolume, targets, lastPerf, exerciseSeries, liftHistory, bestE1rm, trainedExercises, addWorkout, latestWeight, setBodyWeight, setSleep, loadCap, maxBarLoad, sideGaps, setMuscles } from './store.js';
 import { recommend, weekPace, trainingFlags, generateLocal, makeExercise, estMinutes, plateCalc, warmups, changeover, progression, liveAdjust, offTarget } from './engine.js';
-import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
+import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, livePrompt, writePlaybook, isOld } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, sparkline, ladder, bestKey, initCharts } from './charts.js';
 import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, haptic, shareFile, healthConnect, healthPull, gazeStart, gazeStop } from './native.js';
 import { watchEyes, gazeWords, classify, GAZE_WHY } from './gaze.js';
-import { mantraFor, voiced, needsMantra, record, transcribe, matches, normalize, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
+import { mantraFor, voiced, needsMantra, record, transcribe, matches, normalize, listening, cancelListen, markAway, MANTRA_MODEL } from './mantra.js';
 import { cleanClip, echoPlayer, chime, unlockAudio } from './voice.js';
 import { measureTone, toneVsUsual, toneLog, feltVsRead, MEASURES } from './tone.js';
 import { addPhotos, loadPhoto, photoUrl, removePhoto, randomPhoto } from './photos.js';
@@ -385,6 +385,7 @@ async function listenFor(ei, si) {
     const clip = await record({ ctx: actx, words: wordCount(line), onReady: () => { if (ui.mg?.ei === ei && ui.mg.si === si && ui.mg.phase === 'opening') { set('listening'); haptic('listen'); } },
       onLevel: v => { for (const b of [$('#mlevel' + ei), $('#mlevelf')]) if (b) b.style.width = Math.round(v * 100) + '%'; } });
     if (S.active?.id !== id || s.said) return;
+    if (!clip && document.visibilityState === 'hidden') { ui.mg = null; return paintMantra(ei); } // left the app mid-listen: ask afresh on return
     if (!clip) return set('miss', { heard: '' });
     set('checking'); s.tries = (s.tries || 0) + 1;
     const heard = await transcribe(clip);
@@ -1032,16 +1033,79 @@ function dirSheet() {
       <div class="row"><button class="btn sm" data-a="dirStart">Move it to now</button><button class="btn ghost sm" data-a="dirUndo">Undo, read everything again</button></div>`
     : `<p class="small">From now on the coach stops reading the words from before today: past mantra lines, session titles and notes, its own comments during sets, and the chat so far. It keeps every number (loads, reps, RIR, ratings, sleep, food, your felt/read tags and voice scores), so progression carries on. Nothing is deleted, and you can undo it.</p>
       <button class="btn primary wide" data-a="dirStart">Start a new direction today</button>`}
+    <h3 class="sub">Still seeing an old line or phrase?</h3>
+    <p class="muted small">Type a few words of it. This searches exactly what the coach is sent right now, and everything saved on this phone, and says where it is.</p>
+    <div class="inline"><input data-bind="ui.dirQ" value="${esc(ui.dirQ || '')}" placeholder="a few words of the old line"><button class="btn" data-a="dirFind">Find it</button></div>
+    ${ui.dirHits ? dirHitsHtml(ui.dirHits) : ''}
     <h3 class="sub">Saved text the coach still reads</h3>
     <p class="muted small">Fix or clear what belongs to the old direction. Changes save as you type.</p>
     <label class="field"><span>Standing instructions</span><textarea data-bind="ai.instructions" rows="4">${esc(S.ai.instructions)}</textarea></label>
     <label class="field"><span>Playbook ${S.ai.playbook.trim() ? clr('dirClearBook') : ''}</span><textarea data-bind="ai.playbook" rows="${S.ai.playbook ? 6 : 2}" placeholder="Empty">${esc(S.ai.playbook)}</textarea></label>
     <label class="field"><span>Your default mantra</span><input data-bind="mantra.text" value="${esc(S.mantra.text)}"></label>
+    <label class="field"><span>Body notes</span><textarea data-bind="profile.notes" rows="2" placeholder="Empty">${esc(S.profile.notes || '')}</textarea></label>
+    ${S.active && isOld(S.active.start) && S.active.exercises.some(e => e.mantra || e.sets.some(q => q.mantra && !q.said)) ? `<div class="list"><div class="item"><div><b>Workout in progress: ${esc(S.active.title)}</b><span class="muted small">Built before the new direction, with its own lines for the sets left</span></div>${clr('dirClearActive', '', 'Clear lines')}</div></div>` : ''}
     ${notes.length ? `<h3 class="sub">Standing notes on lifts (${notes.length})</h3>${notes.map(id => `<label class="field"><span>${esc(exById(id).name)} ${clr('dirClearNote', `data-id="${esc(id)}"`)}</span><textarea rows="2" data-bind="exInfo.${id}.note">${esc(S.exInfo[id].note)}</textarea></label>`).join('')}` : ''}
     ${tpls.length ? `<h3 class="sub">Templates with mantra lines</h3><div class="list">${tpls.map(x => `<div class="item"><div><b>${esc(x.name)}</b><span class="muted small">${x.exercises.filter(e => e.mantra).map(e => `“${esc(e.mantra)}”`).join(' · ')}</span></div>${clr('dirClearTpl', `data-id="${x.id}"`, 'Clear lines')}</div>`).join('')}</div>` : ''}
     ${made.length ? `<h3 class="sub">Exercises the coach made up (${made.length})</h3><p class="muted small">Their names are in every prompt. Rename one if an old instruction got into its name; your history stays with it.</p>${made.map((e, i) => `<label class="field"><input data-bind="customExercises.${i}.name" value="${esc(e.name)}"></label>`).join('')}` : ''}
     ${S.draft || S.nextCardio ? `<h3 class="sub">Built and waiting</h3><div class="list">${S.draft ? `<div class="item"><div><b>${esc(S.draft.title || 'Session')}</b><span class="muted small">Built before, with its own lines</span></div>${clr('dirDropDraft', '', 'Drop')}</div>` : ''}${S.nextCardio ? `<div class="item"><div><b>Next: ${CKIND[S.nextCardio.kind]}</b><span class="muted small">Planned before, with its own lines</span></div>${clr('dirDropCardio', '', 'Drop')}</div>` : ''}</div>` : ''}
     <button class="btn wide" data-a="dirDone">Done</button>`);
+}
+// Where a phrase still lives: in what the coach is sent right now (each section of the prompts), and in saved data.
+const looseText = t => String(t || '').toLowerCase().replace(/[’‘`]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ');
+function dirFind(q) {
+  const n = looseText(q).trim(); if (n.length < 3) return { q, short: true };
+  const sent = [['Builds, chat, debriefs and the playbook', systemPrompt(S.today || {})]];
+  const live = S.active && (() => { const ei = S.active.exercises.findIndex(e => e.sets.length); if (ei < 0) return ''; const e = S.active.exercises[ei], si = Math.max(0, e.sets.map(q => q.done).lastIndexOf(true)); try { return livePrompt(S.active, ei, si).map(m => m.content).join('\n'); } catch { return ''; } })();
+  if (live) sent.push(['Set-by-set coach, this workout', live]);
+  const chatSent = S.chat.filter(m => !m.err && !chatOld(m)).slice(-16);
+  const prompt = [];
+  for (const [where, text] of sent) {
+    const lines = text.split('\n');
+    lines.forEach((l, i) => {
+      if (!looseText(l).includes(n)) return;
+      let k = i; while (k > 0 && !/^[A-Z][A-Z0-9' ,/()-]{4,}[:(]/.test(lines[k])) k--;
+      const sec = (lines[k].match(/^[A-Z][A-Z0-9' ,/-]{3,}[A-Z]/) || ['the instructions'])[0].trim().toLowerCase();
+      const at = looseText(l).indexOf(n), snip = l.slice(Math.max(0, at - 60), at + n.length + 60);
+      prompt.push({ where, sec, snip });
+    });
+  }
+  chatSent.forEach(m => { if (looseText(m.content).includes(n)) prompt.push({ where: 'Chat sent with every message', sec: m.role === 'user' ? 'your message' : 'its own earlier reply', snip: m.content.slice(0, 140) }); });
+  const saved = [], skip = new Set(['key', 'imgs', 'seen', 'gaze', 'id', 'exId', 'img', 'mic', 'spend']);
+  const walk = (v, path) => {
+    if (saved.length >= 40 || v == null) return;
+    if (typeof v === 'string') { if (looseText(v).includes(n)) saved.push({ path, text: v }); return; }
+    if (typeof v !== 'object') return;
+    for (const [k, x] of Object.entries(v)) if (!skip.has(k)) walk(x, [...path, k]);
+  };
+  for (const k of ['ai', 'profile', 'mantra', 'exInfo', 'equipInfo', 'customExercises', 'templates', 'today', 'draft', 'nextCardio', 'active', 'workouts', 'chat']) walk(S[k], [k]);
+  return { q, prompt: prompt.slice(0, 30), saved: saved.map(placeOf) };
+}
+// A saved path in words, and whether the coach reads it.
+function placeOf({ path, text }) {
+  const [top, a, b] = path, last = path.at(-1);
+  const field = { title: 'session title', rationale: "coach's reasoning (not sent back to it)", note: 'note', mantra: 'mantra line', line: 'mantra line', said: 'what you said', comment: 'lift note', say: "coach's comment", name: 'name', notes: 'post-session notes', mantras: 'mantra lines', lines: 'mantra lines', hint: 'hint (not sent)', content: 'message', text: 'text', instructions: 'standing instructions', playbook: 'playbook' }[isNaN(last) ? last : path.at(-2)] || last;
+  let where = '', reads = true;
+  if (top === 'workouts') { const w = S.workouts[a]; where = `${dateLabel(w.start)} · ${w.title}`; reads = !isOld(w.start); }
+  else if (top === 'chat') { const m = S.chat[a]; where = `Chat, ${m.role === 'user' ? 'your message' : 'coach reply'}`; reads = !chatOld(m) && !m.err; }
+  else if (top === 'exInfo') where = `Standing note on ${exById(a).name}`;
+  else if (top === 'templates') { where = `Template “${S.templates[a]?.name}”`; reads = false; }
+  else if (top === 'customExercises') where = 'An exercise the coach made up';
+  else if (top === 'equipInfo') where = 'Equipment notes';
+  else if (top === 'active') where = 'Workout in progress';
+  else if (top === 'draft') where = 'Built and waiting';
+  else if (top === 'nextCardio') where = 'Next cardio, planned';
+  else if (top === 'today') where = "Today's check-in";
+  else where = { ai: 'Coach settings', profile: 'Your profile', mantra: 'Mantra settings' }[top] || top;
+  return { where, field, reads, text: String(text).slice(0, 160) };
+}
+function dirHitsHtml(h) {
+  if (h.short) return '<p class="muted small">Type at least three letters.</p>';
+  const p = h.prompt, s = h.saved;
+  return `<div class="dirhits"><p class="small"><b>${p.length ? `In what the coach is sent now: ${p.length}` : 'Not in anything the coach is sent right now.'}</b></p>
+    ${p.map(x => `<div class="item"><div><b>${esc(x.where)}</b><span class="muted small">under “${esc(x.sec)}”: …${esc(x.snip)}…</span></div></div>`).join('')}
+    <p class="small"><b>${s.length ? `Saved on this phone: ${s.length}${s.length >= 40 ? '+' : ''}` : 'Not saved anywhere on this phone.'}</b></p>
+    ${s.map(x => `<div class="item"><div><b>${esc(x.where)}</b><span class="muted small">${esc(x.field)}${x.reads ? '' : ' · the coach does not read its words'}: “${esc(x.text)}”</span></div></div>`).join('')}
+    ${!p.length && s.length ? '<p class="muted small">So the coach can\'t be reading it from here now. If it still says it, it is writing it anew, likely from the standing instructions or the playbook: look there for the idea behind it.</p>' : ''}</div>`;
 }
 function planSheet() {
   const p = ui.plan;
@@ -1349,6 +1413,8 @@ const A = {
   dirUndo() { if (!confirm('Let the coach read the words from before again?')) return; S.ai.since = 0; save(); dirSheet(); render(); },
   dirClearBook() { if (!confirm('Clear the playbook?')) return; S.ai.playbook = ''; S.ai.playbookAt = 0; save(); dirSheet(); },
   dirClearNote(el) { const x = S.exInfo[el.dataset.id]; if (x) x.note = ''; save(); dirSheet(); },
+  dirFind() { ui.dirHits = dirFind(ui.dirQ || ''); dirSheet(); },
+  dirClearActive() { for (const e of S.active?.exercises || []) { delete e.mantra; e.sets.forEach(q => { if (!q.said) delete q.mantra; }); } save(); dirSheet(); render(); toast('Cleared. The sets left use your default mantra until the coach writes new lines.', 3500); },
   dirClearTpl(el) { const x = S.templates.find(t => t.id === el.dataset.id); if (x) x.exercises.forEach(e => delete e.mantra); save(); dirSheet(); },
   dirDropCardio() { S.nextCardio = null; save(); dirSheet(); render(); },
   dirDropDraft() { S.draft = null; save(); dirSheet(); render(); },
@@ -1419,7 +1485,10 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.matches?.('.set input')) e.target.blur();
 });
 document.addEventListener('focusin', e => { if (e.target.matches?.('.set input')) { e.target.select(); showPlates(e.target); } });
-document.addEventListener('visibilitychange', () => { cardioAway(document.visibilityState !== 'visible'); if (document.visibilityState === 'visible') { keepAwake(); tick(); if (syncNutrition() && ui.tab === 'today' && !ui.view && !$('#sheet').classList.contains('on')) render(); } else save(); });
+// Leaving the app: let go of the mic at once (iOS interrupts a capture left open in the background, and the next one
+// could come back dead) and reset the audio route before the next listen.
+function micAway() { markAway(); if (ui.mg && /opening|listening/.test(ui.mg.phase)) cancelListen(); }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') micAway(); cardioAway(document.visibilityState !== 'visible'); if (document.visibilityState === 'visible') { keepAwake(); tick(); if (syncNutrition() && ui.tab === 'today' && !ui.view && !$('#sheet').classList.contains('on')) render(); } else save(); });
 window.addEventListener('pagehide', save);
 
 for (const e of S.active?.exercises || []) if (e.live?.loading) delete e.live; // a call that died with the page

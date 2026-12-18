@@ -2,6 +2,7 @@
 // and the set unlocks when what was heard matches. Clips are a few seconds, so a call costs about $0.00001.
 import { S } from './store.js';
 import { spent } from './ai.js';
+import { micReset } from './native.js';
 
 const API = 'https://openrouter.ai/api/v1/audio/transcriptions';
 export const MANTRA_MODEL = 'qwen/qwen3-asr-0.6b';   // cheapest and fastest that heard it right in testing
@@ -68,14 +69,26 @@ const DEAD = 'dead';
 // iOS 17+: say what the audio is for. Recording first; back to playback once the mic is released, so the
 // echo and chimes come out of the speaker, not the earpiece, and keep the playback route in the background.
 const session = t => { try { if (navigator.audioSession && navigator.audioSession.type !== t) navigator.audioSession.type = t; } catch { /* older iOS */ } };
-// A mic the phone hands back dead (perfect digital silence, which no real room gives) is opened once more.
+// After the app has been in the background, iOS can hand the mic back dead (perfect digital silence, which no real
+// room gives), and with Bluetooth headphones it stayed dead until the headset was reconnected. So the first listen
+// after a trip away first resets the phone's audio route (micReset, the app's own plugin), and a mic that comes back
+// dead anyway is reset and opened once more. Still dead: say so, rather than "didn't catch anything".
+let away = false;
+export const markAway = () => { away = true; };
+async function settle(ms) { // cancellable pause while the route settles
+  let stop = false; const wait = { abort: () => { stop = true; } }; current = wait;
+  await new Promise(x => setTimeout(x, ms)); if (current === wait) current = null;
+  return !stop;
+}
 export async function record(opts = {}) {
   current?.abort();
+  if (away) { away = false; if (await micReset() && !(await settle(300))) return null; }
   let r = await recordOnce(opts);
   if (r === DEAD) {
-    let stop = false; const wait = { abort: () => { stop = true; } }; current = wait; // still cancellable while it waits
-    await new Promise(x => setTimeout(x, 250)); if (current === wait) current = null;
-    r = stop ? null : await recordOnce(opts); if (r === DEAD) r = null;
+    const reset = await micReset();
+    if (!(await settle(reset ? 400 : 250))) return null;
+    r = await recordOnce(opts);
+    if (r === DEAD) throw new Error('The mic came back silent. Tap Try again. If it stays silent, turn the headphones off and on.');
   }
   return r;
 }

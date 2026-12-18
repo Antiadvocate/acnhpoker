@@ -118,3 +118,11 @@ export async function gazeStop() {
   try { await s?.remove?.(); } catch { /* gone */ }
   if (isNative) try { await plug('Gaze').stop(); } catch { /* an older build without the plugin */ }
 }
+
+// ---------- the microphone after a trip away from the app ----------
+// iOS can hand the mic back dead after the app was in the background (with Bluetooth headphones, until the headset
+// was reconnected). The app's own plugin redoes what a reconnect does; see native/plugins/hyper. Nothing in a browser.
+export async function micReset() {
+  if (!isNative) return null;
+  try { return await Promise.race([plug('HyperMic').reset(), new Promise(r => setTimeout(() => r(null), 1500))]); } catch { return null; } // an older build without it
+}

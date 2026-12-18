@@ -273,3 +273,4 @@ a.link { text-decoration: none; white-space: nowrap; }
 /* the eye-log test */
 .eyelive { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 26px 10px; margin: 10px 0; border-radius: 16px; background: var(--card2); text-align: center; }
 .eyelive b { font-size: 24px; }
+.dirhits { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; } .dirhits p { margin: 6px 0 2px; } .dirhits .item { padding: 8px 0; }

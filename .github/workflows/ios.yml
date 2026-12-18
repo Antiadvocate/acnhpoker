@@ -1,6 +1,6 @@
 # Builds the iPhone app: the web app in this repo inside a Capacitor shell, with Apple Health, notifications and
-# its own eye-tracking plugin (native/plugins/gaze). The .ipa is unsigned (ad-hoc), meant for sideloading tools
-# that sign it with your Apple ID.
+# its own plugins (native/plugins/hyper: eye tracking, mic reset). The .ipa is unsigned (ad-hoc), meant for
+# sideloading tools that sign it with your Apple ID.
 name: iOS app
 on:
   workflow_dispatch:
