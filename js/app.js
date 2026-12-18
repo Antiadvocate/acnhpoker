@@ -714,6 +714,36 @@ function lineSheet() {
     <textarea rows="2" ${s.done || s.said ? 'readonly' : `data-bind="active.exercises.${i}.sets.${j}.mantra"`} placeholder="${esc(e.mantra || '')}">${esc(s.line || s.mantra || '')}</textarea></label>`).join('')}`).join('')}
     <button class="btn primary big" data-a="linesDone">Check lines</button>`);
 }
+// Optional self-ratings. Store the measure with the entry so a preference change
+// never reinterprets past ratings. These fields stay out of model prompts.
+const measures = ['Focus', 'Calm', 'Tension', 'Energy', 'Intensity'];
+const rating = n => Number.isInteger(n) && n >= 0 && n <= 5;
+function checkInBox(e, ei) {
+  const c = e.checkIn || {}, metric = c.metric || S.exInfo[e.exId]?.measure;
+  if (!measures.includes(metric)) return '';
+  const started = e.sets.some(s => s.done), finished = e.sets.every(s => s.done);
+  const phase = finished ? 'after' : 'before';
+  const label = finished ? 'After practice' : 'Before practice';
+  const buttons = Array.from({ length: 6 }, (_, n) =>
+    `<button class="chip sm ${c[phase] === n ? 'on' : ''}" data-a="ratePractice" data-ei="${ei}" data-phase="${phase}" data-n="${n}" aria-pressed="${c[phase] === n}">${n}</button>`).join('');
+  return `<div class="field"><span>${metric} · self-rating</span>
+    ${started ? `<p class="muted small">Before practice · ${rating(c.before) ? c.before + '/5' : 'unrated'}</p>` : ''}
+    ${!started || finished ? `<div class="muted small">${label} · 0 none to 5 very strong</div><div class="chips">${buttons}</div>` : ''}
+    ${finished ? '<p class="note">Practice complete. Any rating is fine, including no change.</p>' : ''}
+  </div>`;
+}
+function ratingSummary(id) {
+  const metric = S.exInfo[id]?.measure;
+  if (!measures.includes(metric)) return '';
+  const pairs = S.workouts.filter(w => w.start >= weekFrom() && w.start <= Date.now())
+    .flatMap(w => w.exercises || []).filter(e => e.exId === id && e.checkIn?.metric === metric)
+    .map(e => e.checkIn).filter(c => rating(c.before) && rating(c.after));
+  if (!pairs.length) return `<p class="muted small">${metric} · No paired ratings this week.</p>`;
+  const mean = key => (pairs.reduce((sum,c) => sum + c[key], 0) / pairs.length).toFixed(1);
+  return `<p class="note">${metric} · ${mean('before')} before → ${mean('after')} after</p>
+    <p class="muted small">Average of ${pairs.length} paired self-rating${pairs.length === 1 ? '' : 's'} on a 0–5 scale. Unpaired entries excluded.</p>`;
+}
+
 function vWorkout() {
   const w = S.active;
   const total = w.exercises.reduce((a, e) => a + e.sets.length, 0), done = w.exercises.reduce((a, e) => a + e.sets.filter(s => s.done).length, 0);
@@ -731,6 +761,7 @@ function vWorkout() {
       <div class="head"><div><h3>${esc(e.name)}</h3><span class="muted small">Practice · ${e.sets.length} sets · rest ${clock(e.restSec)}</span></div>
       <button class="more" data-a="exMenu" data-ei="${ei}" aria-label="Practice options">⋯</button></div>
       ${e.note ? fold(esc(e.note), 'note') : ''}${S.exInfo[e.exId]?.note ? fold(esc(S.exInfo[e.exId].note), 'note') : ''}
+      ${checkInBox(e, ei)}
       ${S.mantra.on && cur >= 0 ? `<div id="mantra${ei}">${mantraSlot(e,ei,cur)}</div>` : ''}
       ${e.sets.map((s,si) => `<div class="row"><button class="btn sm" data-a="noteSet" data-ei="${ei}" data-si="${si}">Set ${si+1} · note</button>
       <button class="btn sm ${s.done ? 'primary' : ''}" data-a="done" data-ei="${ei}" data-si="${si}">${s.done ? '✓ Done · undo' : 'Complete set'}</button></div>`).join('')}
@@ -821,7 +852,7 @@ function vProgress() {
   ${S.customExercises.filter(x => x.kind === 'practice').map(x => {
     const p = practiceWeek(x.id), f = S.exInfo[x.id]?.frequency;
     return `<section class="card"><div class="eyebrow">Practice · last 7 days</div><h3>${esc(x.name)}</h3>
-      <p>${p.sessions}${+f ? ' / ' + Number(f) : ''} sessions · ${p.sets} sets${f === 'always' ? ' · every workout' : ''}</p></section>`;
+      <p>${p.sessions}${+f ? ' / ' + Number(f) : ''} sessions · ${p.sets} sets${f === 'always' ? ' · every workout' : ''}</p>${ratingSummary(x.id)}</section>`;
   }).join('')}
   <div class="tiles"><div class="tile"><span>Lifts, 7 days</span><b class="c1">${l7.length}<small>/${S.profile.daysPerWeek}</small></b></div><div class="tile"><span>Hard sets, 7 days</span><b class="c3">${sets7}</b></div><div class="tile"><span>Lifts, 28 days</span><b>${l28}</b></div><div class="tile"><span>Sleep, 7-day average</span><b class="c2">${slAvg ? fmt(Math.round(slAvg * 10) / 10) + '<small> h</small>' : '—'}</b></div></div>
   <section class="card"><h2>Sets per muscle, 7 days</h2><p class="muted small">Today and the 6 days before, against your target. Secondary work counts half. The tick is the target.</p>
@@ -1083,7 +1114,7 @@ function historySheet(id) {
   const st = workoutStats(w);
   openSheet(`<div class="eyebrow">${dateLabel(w.start)} · ${new Date(w.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div><h2>${esc(w.title)}</h2>
   ${w.cardio ? `<p>${cardioTxt(w.cardio)}</p>` : `<p class="muted small">${st.minutes} min · ${st.sets} sets · ${Math.round(st.volume).toLocaleString()} ${U()}${w.checkin?.energy ? ` · energy ${w.checkin.energy}/5` : ''}</p>
-  ${w.exercises.map(e => `<div class="hx"><b>${esc(e.name)}</b>${e.comment ? `<span class="note">${esc(e.comment)}</span>` : ''}${e.plan ? `<span class="muted small">Asked for ${e.plan.n} × ${e.plan.w ? fmt(e.plan.w) + ' × ' : ''}${e.plan.lo}–${e.plan.hi} · ${verdict(e)}</span>` : ''}${e.sets.map((s, i) => `<div class="hs"><span class="muted">${i + 1}</span><span>${isPractice(e) ? 'Practice complete' : `${fmt(s.w) || 'BW'} × ${s.r}`}${+s.rl > 0 && +s.rr > 0 ? ` <small class="muted">L ${s.rl} · R ${s.rr}</small>` : ''}${s.rir != null ? ` <small class="muted">RIR ${s.rir}</small>` : ''}${s.gaze ? ` <small class="muted">eyes ${s.gaze.on}%</small>` : ''}</span><span class="muted small">${+s.w ? 'e1RM ' + Math.round(e1rm(s.w, s.r)) : ''}</span></div>${s.note ? `<span class="note small">Set ${i + 1}: ${esc(s.note)}</span>` : ''}`).join('')}</div>`).join('')}
+  ${w.exercises.map(e => `<div class="hx"><b>${esc(e.name)}</b>${measures.includes(e.checkIn?.metric) ? `<span class="muted small">${e.checkIn.metric} · before ${e.checkIn.before ?? '—'} · after ${e.checkIn.after ?? '—'}</span>` : ''}${e.comment ? `<span class="note">${esc(e.comment)}</span>` : ''}${e.plan ? `<span class="muted small">Asked for ${e.plan.n} × ${e.plan.w ? fmt(e.plan.w) + ' × ' : ''}${e.plan.lo}–${e.plan.hi} · ${verdict(e)}</span>` : ''}${e.sets.map((s, i) => `<div class="hs"><span class="muted">${i + 1}</span><span>${isPractice(e) ? 'Practice complete' : `${fmt(s.w) || 'BW'} × ${s.r}`}${+s.rl > 0 && +s.rr > 0 ? ` <small class="muted">L ${s.rl} · R ${s.rr}</small>` : ''}${s.rir != null ? ` <small class="muted">RIR ${s.rir}</small>` : ''}${s.gaze ? ` <small class="muted">eyes ${s.gaze.on}%</small>` : ''}</span><span class="muted small">${+s.w ? 'e1RM ' + Math.round(e1rm(s.w, s.r)) : ''}</span></div>${s.note ? `<span class="note small">Set ${i + 1}: ${esc(s.note)}</span>` : ''}`).join('')}</div>`).join('')}
   ${postForm(w)}
   <div class="row"><button class="btn" data-a="histRepeat" data-id="${w.id}">Do it again</button><button class="btn" data-a="histTpl" data-id="${w.id}">Save as template</button></div>`}
   <button class="btn ghost wide danger" data-a="histDel" data-id="${w.id}">Delete session</button>`);
@@ -1218,7 +1249,10 @@ function exMenuSheet(ei) {
     ${wu.length ? `<div class="trow"><b>Warm-up ramp</b>${wu.map(s => `<span class="muted">${fmt(s.w)} × ${s.r}${bb ? ` — ${esc(plateCalc(s.w, barW).text)}` : ''}</span>`).join('')}</div>` : ''}
   <div class="field"><span>Rest between sets</span>${chips(`active.exercises.${ei}.restSec`, [[45, '0:45'], [60, '1:00'], [90, '1:30'], [120, '2:00'], [150, '2:30'], [180, '3:00']], e.restSec)}</div>
   ${S.mantra.on ? `<label class="field"><span>Exercise fallback line</span><input data-bind="active.exercises.${ei}.mantra" value="${esc(e.mantra || '')}" placeholder="${esc(S.mantra.text)}"></label>` : ''}
-  ${isPractice(e) ? `<div class="field"><span>Append to lifting workouts</span>
+  ${isPractice(e) ? `<div class="field"><span>Optional self-rating</span>
+    ${chips('exInfo.'+e.exId+'.measure', [['','Off'], ...measures.map(m => [m,m])], S.exInfo[e.exId].measure || '')}
+    <p class="muted small">Rate before your first set and after your last. Tap a score again to clear it. Ratings stay on this device and in your exported backups.</p>
+    <span>Append to lifting workouts</span>
     ${chips('exInfo.'+e.exId+'.frequency', [['','Manual'],['always','Every workout'],['2','2 sessions / 7 days'],['3','3 sessions / 7 days']], S.exInfo[e.exId].frequency || '')}
     <span>Sets when added automatically</span>${chips('exInfo.'+e.exId+'.rounds', [['2','2'],['3','3']], S.exInfo[e.exId].rounds || '2')}</div>` :
   `<button class="check ${S.exInfo[e.exId].sides ? 'on' : ''}" data-a="exSides" data-ei="${ei}"><i></i>Log left and right reps separately</button>`}
@@ -1276,7 +1310,13 @@ async function sendChat(text) {
 // ================= actions =================
 const A = {
   tab(el) { ui.tab = el.dataset.t; ui.view = null; render(); },
-  set(el) { const cur = getPath(el.dataset.path), v = el.dataset.val; setPath(el.dataset.path, typeof cur === 'number' ? +v : v); save(); if ($('#sheet').classList.contains('on') && el.closest('#sheet')) { el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === el)); } else render(); },
+  set(el) { const cur = getPath(el.dataset.path), v = el.dataset.val;
+    if (el.dataset.path.endsWith('.measure') && cur !== v) {
+      const affected = S.active?.exercises.filter(e => 'exInfo.' + e.exId + '.measure' === el.dataset.path && e.checkIn) || [];
+      if (affected.length && !confirm('Changing this measure clears its ratings in this workout. Continue?')) return;
+      affected.forEach(e => delete e.checkIn);
+    }
+    setPath(el.dataset.path, typeof cur === 'number' ? +v : v); save(); if ($('#sheet').classList.contains('on') && el.closest('#sheet')) { el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === el)); } else render(); },
   toggle(el) { setPath(el.dataset.path, !getPath(el.dataset.path)); save(); render(); },
   step(el) { const p = el.dataset.path, lim = p.endsWith('sleep') ? [0, 14] : [15, 180]; setPath(p, Math.max(lim[0], Math.min(lim[1], (+getPath(p) || 0) + +el.dataset.d))); if (p.endsWith('sleep')) setSleep(dayKey(), S.today.sleep); save(); render(); },
   sore(el) { const c = checkin(), m = el.dataset.m; c.sore = c.sore.includes(m) ? c.sore.filter(x => x !== m) : [...c.sore, m]; save(); render(); },
@@ -1407,7 +1447,7 @@ const A = {
   done(el) {
     ensureAudio();
     const w = S.active, ex = w.exercises[el.dataset.ei], si = +el.dataset.si, s = ex.sets[si];
-    if (s.done) { s.done = false; save(); return render(); }
+    if (s.done) { if (ex.checkIn) delete ex.checkIn.after; s.done = false; save(); return render(); }
     if (lineIssues().has(s)) return lineSheet();
     if (needsMantra(ex, s)) { const ei = +el.dataset.ei; if (!(ui.mg?.ei === ei && ui.mg.si === si && /opening|listening|checking/.test(ui.mg.phase))) { toast('Say your mantra first.', 1800); const cur = ex.sets.findIndex(x => !x.done); listenFor(ei, cur === si ? si : cur); } return; }
     if (isPractice(ex)) { s.r = '1'; s.w = ''; }
@@ -1429,10 +1469,21 @@ const A = {
   },
   postTag(el) { const t = ui.post.post.tags, v = el.dataset.v, i = t.indexOf(v); i >= 0 ? t.splice(i, 1) : t.push(v); el.classList.toggle('on', i < 0); save(); },
   barSet(el) { const e = S.active.exercises[el.dataset.ei]; e.bar = el.dataset.v; S.barPref[e.exId] = e.bar; save(); render(); },
-  addSet(el) { const ex = S.active.exercises[el.dataset.ei], l = ex.sets[ex.sets.length - 1]; ex.sets.push({ w: l ? l.w : '', r: '', rir: null, done: false }); save(); render(); },
+  addSet(el) { const ex = S.active.exercises[el.dataset.ei], l = ex.sets[ex.sets.length - 1]; if (ex.checkIn) delete ex.checkIn.after; ex.sets.push({ w: l ? l.w : '', r: '', rir: null, done: false }); save(); render(); },
   delSet(el) { const sets = S.active.exercises[el.dataset.ei].sets;
     if (sets.length <= 1 || sets.at(-1).done || sets.at(-1).said) return toast('Keep logged sets. Undo completion first.');
     sets.pop(); save(); render(); },
+  ratePractice(el) {
+    const {ei, phase, n} = el.dataset, e = S.active?.exercises[ei];
+    if (!e || !isPractice(e) || !rating(+n)) return;
+    if (phase === 'before' ? e.sets.some(s => s.done) : phase !== 'after' || !e.sets.every(s => s.done)) return;
+    const metric = e.checkIn?.metric || S.exInfo[e.exId]?.measure;
+    if (!measures.includes(metric)) return;
+    const c = e.checkIn ||= {metric};
+    if (c[phase] === +n) delete c[phase]; else c[phase] = +n;
+    if (!rating(c.before) && !rating(c.after)) delete e.checkIn;
+    save(); render();
+  },
   lines: lineSheet,
   linesDone() { save(); if (lineIssues().size) { lineSheet(); toast('Check the marked lines'); } else { closeSheet(); render(); } },
   exMenu(el) { exMenuSheet(+el.dataset.ei); },
@@ -1447,7 +1498,7 @@ const A = {
   cancelWorkout() { if (!confirm('Discard this workout? Nothing from it will be saved.')) return; if (ui.cm) { cancelListen(); ui.cm = null; } S.active = null; ui.view = null; save(); render(); },
   finish() {
     const w = S.active, undone = w.exercises.reduce((a, e) => a + e.sets.filter(s => !s.done).length, 0);
-    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.ramp ? { ramp: e.ramp } : {}), ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(s => ({ ...s, line: s.said ? s.line || s.tone?.line || mantraFor(e, s) : '' })).map(({ w, r, rir, rl, rr, said, line, tone, felt, tries, gaze, note }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}), ...(said ? { mantra: said === 'skipped' ? 'skipped' : 'said', said, line } : {}), ...(tone ? { tone } : {}), ...(felt ? { felt } : {}), ...(tries > 1 ? { tries } : {}), ...(gaze ? { gaze } : {}), ...((note || '').trim() ? { note: note.trim() } : {}) })) })).filter(e => e.sets.length);
+    const exs = w.exercises.map(e => ({ exId: e.exId, ...(e.checkIn ? {checkIn:e.checkIn} : {}), name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.ramp ? { ramp: e.ramp } : {}), ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(s => ({ ...s, line: s.said ? s.line || s.tone?.line || mantraFor(e, s) : '' })).map(({ w, r, rir, rl, rr, said, line, tone, felt, tries, gaze, note }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}), ...(said ? { mantra: said === 'skipped' ? 'skipped' : 'said', said, line } : {}), ...(tone ? { tone } : {}), ...(felt ? { felt } : {}), ...(tries > 1 ? { tries } : {}), ...(gaze ? { gaze } : {}), ...((note || '').trim() ? { note: note.trim() } : {}) })) })).filter(e => e.sets.length);
     if (!exs.length) { if (confirm('Nothing logged. Discard this workout?')) { S.active = null; ui.view = null; save(); render(); } return; }
     if (undone && !confirm(`${undone} set${undone > 1 ? 's' : ''} not checked off. Finish anyway?`)) return;
     const prs = exs.map(e => { const from = bestE1rm(e.exId), to = Math.max(...e.sets.map(s => e1rm(s.w, s.r))); return from > 0 && to > from + 0.01 ? { name: e.name, from: Math.round(from), to: Math.round(to) } : null; }).filter(Boolean);

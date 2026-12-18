@@ -28,11 +28,27 @@ e.sets[1].mantra='Look ahead.';
 assert.equal(lineIssues().size,0);
 A.exMenu({dataset:{ei:0}});
 Object.assign(S.exInfo[e.exId],{frequency:'2',rounds:'3'});
+S.exInfo[e.exId].measure = 'Calm';
+const rate = (phase,n) => A.ratePractice({dataset:{ei:0,phase,n}});
+rate('after',5);
+assert.equal(e.checkIn, undefined);
+rate('before',0);
 for (const si of [0,1]) {
  const btn = {dataset:{ei:0,si}};
  A.mantraSkip(btn); A.done(btn);
 }
+rate('before',4);
+rate('after',3);
+rate('after',3);
+assert.equal(e.checkIn.after,undefined);
+rate('after',2);
+assert.deepEqual(e.checkIn,{metric:'Calm',before:0,after:2});
 A.finish();
+assert.ok(vProgress().includes('0.0 before → 2.0 after'));
+S.exInfo[e.exId].measure = 'Focus';
+assert.ok(vProgress().includes('No paired ratings'));
+assert.ok(!ai.systemPrompt(S.today).includes('Calm'));
+assert.equal(db.exportState().workouts.at(-1).exercises[0].checkIn.before,0);
 assert.equal(db.lifts().length,0);
 assert.deepEqual(db.practiceWeek(e.exId),{sessions:1,sets:2});
 assert.deepEqual(planToTpl(S.workouts.at(-1),true).exercises[0].lines,['Stay steady.','Look ahead.']);
