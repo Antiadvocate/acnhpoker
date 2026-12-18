@@ -1,0 +1,8 @@
+{
+  "name": "hyper-gaze",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hyper's own Capacitor plugin: where the eyes are while a mantra picture holds, from the Face ID camera (ARKit face tracking). Read by js/native.js.",
+  "capacitor": { "ios": { "src": "ios" } },
+  "files": ["ios", "Package.swift"]
+}

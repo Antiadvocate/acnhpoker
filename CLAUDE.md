@@ -46,6 +46,7 @@ js/app.js               all UI: views, sheets, actions, workout and cardio flow,
 js/mantra.js            mantra lines, I/You conversion, mic recording with voice detection, transcription, matching
 js/voice.js             RNNoise clean-up, echo playback (looping <audio>), chime, audio unlock
 js/tone.js              mantra voice: sound (tone) and delivery (confidence) measures from the raw clip; felt-vs-read
+js/gaze.js              eye log while a mantra picture holds: sorts Face ID camera readings, keeps look-aways/closes
 js/photos.js            mantra pictures in IndexedDB; shuffled deck so none repeats before all are shown
 js/native.js            Capacitor bridges: Apple Health, local notifications, haptics, share sheet. No-ops in a browser
 js/nutrition.js         read-only bridge to the owner's separate Nutrition web app (same github.io origin)
@@ -53,6 +54,7 @@ js/importers.js         Strong CSV and Withings CSV import
 js/charts.js            one-hue charts: line chart (new-best dots), sparkline, rep ladder; tap/hover readout
 js/vendor/rnnoise/      RNNoise WebAssembly (Apache-2.0)
 native/                 Capacitor project inputs: package.json, capacitor.config.json, App.entitlements, icon
+native/plugins/gaze/    Hyper's own Capacitor plugin (Swift, ARKit face tracking) feeding js/gaze.js
 .github/workflows/ios.yml   builds and publishes the IPA
 ```
 
@@ -67,7 +69,7 @@ Everything lives in one object, `S`, saved as JSON in localStorage under `hyper.
   `live` (set-by-set mode: off/button/auto), `liveModel`, `playbook`, `playbookAt`, `bookModel`, `spend`, `since`
   (the last "new direction", see below; 0 = none).
 - `mantra`: `on`, `text` (default line), `auto` (listen when rest ends), `model` (transcription override),
-  `imgs` (photo ids), `seen` (deck state), `echo`, `gap`, `cardioGap`, `voice` (`'i'` or `'you'`).
+  `imgs` (photo ids), `seen` (deck state), `echo`, `gap`, `cardioGap`, `voice` (`'i'` or `'you'`), `eyes` (eye log on).
 - `exInfo[exId]`: `note` (standing per-lift note every model reads), `avoid` (ruled out), `muscles` (the owner's
   correction of primary/secondary muscles, applied everywhere).
 - `today` (today's check-in: energy, sleep, time, focus, sore, note, `food` {kcal, p, c, f, lastAteAt, fasted}),
@@ -82,12 +84,14 @@ data in a migration; their log is the whole value of the app.
 
 `S.workouts` items: `{ id, title, source ('coach'|'quick'|'template'|'custom'|'cardio'), rationale, start, end,
 checkin (snapshot), planned, warmup?, exercises: [{ exId, name, repRange, rir, restSec, note, hint, plan, mantra, ramp,
-sets: [{ w, r, t, rir, rl, rr, done, said, line, img, mantra, tone, felt, tries }] }], post: { effort, tags, notes }, deload?, cardio? }`.
+sets: [{ w, r, t, rir, rl, rr, done, said, line, img, mantra, tone, felt, tries, gaze, note }] }], post: { effort, tags, notes }, deload?, cardio? }`.
 `warmup` is the general warm-up as planned plus what happened (`done` seconds, `skipped`, or `unmarked`; `lines`, the
 coach's line count; `mantra: { said, skipped, tones }` like cardio's); while it runs, its mantra state is
 `S.active.warmup.tm` (kept off the warm-up itself because `skipped`/`end` mean other things there); `ramp` is
 how many ramp-up sets the lift asked for. `finish()` copies sets field by field: a new per-set field must be added
-there or it is lost when the workout is logged (this once dropped `tone`/`felt`/`tries`).
+there or it is lost when the workout is logged (this once dropped `tone`/`felt`/`tries`). `set.note` is the owner's note
+on that set; `set.gaze` the eye log of the rest after its line passed (see "Mantra system"). An exercise's `comment` is
+the old one-note-per-lift field, still read for old logs and still shown if set; the UI now writes notes per set.
 `set.said` is the heard text, or `'skipped'`; `set.line` is the line that was asked (voiced), stored when it is said or skipped. While active, `set.mantra` is the coach's line for the set; once logged it is only a `'said'`/`'skipped'` flag, so `said` and `line` are copied too (they once were not, and the coach and the count lost every lift line after a finish; `load()` restores `said` from the flag and `line` from `tone.line` for old logs). `set.tone` is the measured voice of the line that passed (with the line's
 text), `set.felt` the owner's tag (`'felt'`/`'read'`) and `set.tries` how many checks it took; for cardio the same objects (with `felt` inside) are in `activeCardio.tones`, then
 `cardio.mantra.tones` once logged. Per-side reps `rl`/`rr`: the weaker side becomes `r`.
@@ -168,7 +172,8 @@ turns extended thinking off (or low) for the between-set calls.
 
 With a "new direction" set, `rulesTop()` also says so, right under the instructions (see "New direction").
 
-Effective precedence: **standing instructions > today's note > playbook > the app's principles.**
+Effective precedence: **standing instructions > today's note > playbook > the app's principles.** A set note the
+owner asks the set-by-set coach to act on wins for the rest of that session (see `liveCoach`).
 `liveCoach` uses the same `rulesTop()` at the top of its system message.
 
 ### What the coach sees (`buildContext`)
@@ -204,10 +209,20 @@ wording still coming from the standing instructions.
   ramp sets and changeovers against the time available. Tested on DeepSeek: a cold 6 am legs day got an 8 min walk
   plus drills and 3/2/0/0 ramp sets; a warm evening arm pump after a walk got none.
 - `dayCall(checkin)`: quick lift/cardio/rest answer (kept for the API; the Today screen uses `generateAI`).
-- `liveCoach(w, ei, si)`: set-by-set. Small prompt (instructions, playbook, equipment, check-in, this session,
-  last time on this lift, the set just logged, the mantra before it and this session's earlier lines) so it is fast
-  and cheap enough for every set; returns what to say and new targets for the remaining sets and later lifts, and
-  may give a remaining set a new `mantra` line, which Apply writes onto the set. Runs on `ai.liveModel` if set.
+- `liveCoach(w, ei, si, note)`: set-by-set. Small prompt (instructions, playbook, equipment, check-in, this session
+  with every set note, last time on this lift, the set just logged, the mantra before it and this session's earlier
+  lines) so it is fast and cheap enough for every set; returns what to say and new targets for the remaining sets and
+  later lifts, and may give a remaining set a new `mantra` line, which Apply writes onto the set. Runs on
+  `ai.liveModel` if set.
+- **Set notes** (`note` = `{ text, scope: 'lift' | 'all' }`): the owner writes a note on a set and taps "Rest of this
+  lift" or "Rest of the workout". The same call then also returns `lift: { rest, count, mantra }` and, for `all`,
+  later lifts with `rest`, `count` (0 drops a lift not started) and one `mantra` for all their sets; a note that bears
+  on the lines rewrites every remaining line in scope. The note is the owner speaking now: for that session it wins
+  over the standing instructions where they conflict (the owner asked for this). Apply (`liveApply`) never removes a
+  set that is done or already said. Applied notes are kept in `e.coached` (`note`, `scope`), and every later live call
+  that session lists them so their changes hold. With no key, the note is just logged (the app's math can't read it).
+  Tested on DeepSeek: "elbow aches, make every line about slow breathing" rewrote all 11 remaining lines across four
+  lifts; "one more set, 3 min rest" changed only that lift; "out of time, drop pushdowns" dropped it and cut sets.
 - `writePlaybook()`: see below. Runs on `ai.bookModel` if set.
 - `readCardioImage()`: reads a treadmill/rower screenshot into a cardio log.
 
@@ -292,6 +307,17 @@ Before each set the owner says a line out loud; the set stays locked until the p
   Progress → Mantra voice compares felt vs read per measure (pooled-SD gap) and, with 5+ of each, a leave-one-out
   nearest-centroid check of whether the sound alone sorts them the way the owner did. **The coach sees all of it**
   (the owner asked for this): `mantraTxt()` in `js/ai.js` (see "What the coach sees").
+- **Eye log** (`S.mantra.eyes`, iPhone app only): while a lift's picture holds after its line passed (`holdThenFade`,
+  through the rest), `watchEyes()` (`js/gaze.js`) runs the Face ID camera through Hyper's own Capacitor plugin
+  (`native/plugins/gaze`, ARKit face tracking, ~10 readings/s, lowest frame rate). Each reading is sorted by
+  `classify()`: eyes closed (both lids past ~0.6), out of view (no face), on the picture (line of sight crosses the
+  screen's plane inside a generous oval round the screen; face gaze is only good to a few cm, a look away lands tens of
+  cm out) or away. A state counts as a moment only after `GAZE_MIN` (away 0.7 s, closed 0.5 s, gone 1 s), so blinks and
+  glances stay "on". The log on the set (`set.gaze`): `{ sec, on (%), away/closed/gone: { n, sec }, ev: [{ k, at, sec }] }`.
+  The camera starts only once the mic is closed and stops when the picture fades (a second camera/mic capture is what
+  breaks the mic on iOS). No image is kept. Shown under the set and in History; the coach reads it per line and as a
+  summary (`mantraTxt`), with a note that closed eyes may be deliberate listening. You → Mantra → "Test it" shows the
+  live reading (state, gaze point in cm, lids) for checking on the phone. Not on cardio/warm-up pictures yet.
 - **Skips** are logged (`said: 'skipped'`) and the coach sees them. Skipping must leave the mic usable next time.
 - **Timed cardio and the warm-up:** a running clock; the mantra comes up every `cardioGap` seconds or before each hard
   interval, without stopping the clock; a miss keeps listening hands-free until said or skipped. The general warm-up
@@ -342,6 +368,9 @@ with segments. Treadmill limits in equipment notes are hard ceilings. After card
   `.dot` is the blinking recording dot.
 - The mantra frame and cardio frame paint separately (`paintFrame`, `paintCframe`) so the clock and meter do not
   re-render the page.
+- **Set notes:** under each lift's sets, one box for the note on the last set done (before any, the next set);
+  tapping a set's number puts it on that set (`ui.nsi`), and a dot marks sets with a note. The re-plan buttons show on
+  the lift being done now and on any lift whose note box has text. Note boxes grow as you type (`grow`).
 - **Workout timer:** `S.active.timer = { end, total, change?, chEnd? }`. After a set the rest is the lift's
   `restSec`; after the last set of a lift, `changeover()` seconds come first (the dock reads "Setup m:ss, then
   rest") and the lift's rest follows. A coach-planned warm-up shows as a card at the top of the workout with its own
@@ -366,12 +395,16 @@ version is shown under You.
 
 `.github/workflows/ios.yml` runs on `macos-latest` for pushes to `claude/**` touching `js/`, `css/`, `index.html`,
 `icon.svg`, `native/` or the workflow (docs-only commits do not build). It copies the web files into
-`native/www`, injects `capacitor.js` and `window.HYPER_BUILD`, adds the Health, microphone and background-audio
+`native/www`, injects `capacitor.js` and `window.HYPER_BUILD`, adds the Health, microphone, camera and background-audio
 entries to Info.plist, builds unsigned, ad-hoc signs with the HealthKit entitlement, and uploads `Hyper.ipa`.
 **Only the run on the default branch publishes** to the `ios-latest` release.
 
 `js/native.js` (`isNative`) adds Apple Health (weight, sleep, cardio, resting HR, HRV; read-only), lock-screen
-rest and cardio alerts, and share-sheet backup export. Every function is a no-op in a browser.
+rest and cardio alerts, share-sheet backup export, and the eye log (`gazeStart`/`gazeStop`). Every function is a no-op
+in a browser. Hyper's own plugin lives in `native/plugins/gaze` (package.json with a `capacitor.ios` field, a
+Package.swift, Swift under `ios/Sources/GazePlugin`); `native/package.json` depends on it as `file:./plugins/gaze`, and
+`npx cap sync` adds it to the generated SPM package and `packageClassList` like any npm plugin. Swift can't be built
+in the cloud container: only the macOS CI run proves it compiles.
 
 iOS WKWebView quirks this code already handles; keep them in mind:
 - MediaRecorder `onstop` may never fire; waits are capped.
@@ -420,6 +453,8 @@ Never put model identifiers in commits or code comments beyond the model ids the
   direction, weekly sets per muscle, equipment and constraint violations, and day calls on hard days (short sleep,
   underfed, sore, short on time, a cranky joint). Remember the simulated lifter keeps repping past the target on
   lighter loads, which inflates "too light" on deload days.
+- Eye log in a browser: `setGazeSource({ start, stop })` from `js/gaze.js` feeds made-up readings
+  (`{ face, blink: [l, r], hit: [x, y] }`) in place of the camera.
 - Fake time by overriding `Date` in an init script when a test needs days to pass. For the rolling week, check the same
   log at a morning and an evening hour: the counts must not change.
 

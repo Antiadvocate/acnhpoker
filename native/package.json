@@ -10,7 +10,8 @@
     "@capacitor/haptics": "^9.0.0",
     "@capacitor/local-notifications": "^9.0.0",
     "@capacitor/share": "^9.0.0",
-    "@capgo/capacitor-health": "^9.0.0"
+    "@capgo/capacitor-health": "^9.0.0",
+    "hyper-gaze": "file:./plugins/gaze"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.0.0"

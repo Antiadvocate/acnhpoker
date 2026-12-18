@@ -97,3 +97,24 @@ export async function healthPull(days) {
     H.queryWorkouts({ startDate, endDate, limit: 2000, ascending: true }).then(r => r.workouts || []).catch(() => [])]);
   return digestHealth({ weight, sleep, rhr, hrv, workouts: wk });
 }
+
+// ---------- eyes on the mantra picture: the Face ID camera, through Hyper's own plugin (native/plugins/gaze) ----------
+// onSample gets about ten readings a second ({ face, blink, hit, dist }); js/gaze.js turns them into the eye log.
+// Resolves { ok } or { ok: false, reason: 'browser' | 'unsupported' | 'denied' | 'unavailable' (an older build) }.
+let gazeSub = null;
+export async function gazeStart(onSample) {
+  if (!isNative) return { ok: false, reason: 'browser' };
+  try {
+    await gazeStop();
+    const G = plug('Gaze');
+    gazeSub = await G.addListener('gaze', onSample);
+    const r = await G.start();
+    if (!r?.ok) await gazeStop();
+    return r?.ok ? { ok: true } : { ok: false, reason: r?.reason || 'unavailable' };
+  } catch { await gazeStop(); return { ok: false, reason: 'unavailable' }; }
+}
+export async function gazeStop() {
+  const s = gazeSub; gazeSub = null;
+  try { await s?.remove?.(); } catch { /* gone */ }
+  if (isNative) try { await plug('Gaze').stop(); } catch { /* an older build without the plugin */ }
+}

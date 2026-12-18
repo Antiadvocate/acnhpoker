@@ -4,7 +4,8 @@ import { recommend, weekPace, trainingFlags, generateLocal, makeExercise, estMin
 import { listModels, chat, systemPrompt, splitWorkoutBlocks, planToWorkout, generateAI, readCardioImage, dayCall, liveCoach, writePlaybook } from './ai.js';
 import { importStrong, importWithings } from './importers.js';
 import { lineChart, sparkline, ladder, bestKey, initCharts } from './charts.js';
-import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, haptic, shareFile, healthConnect, healthPull } from './native.js';
+import { isNative, BUILD, restAlert, cardioAlerts, allowAlerts, haptic, shareFile, healthConnect, healthPull, gazeStart, gazeStop } from './native.js';
+import { watchEyes, gazeWords, classify, GAZE_WHY } from './gaze.js';
 import { mantraFor, voiced, needsMantra, record, transcribe, matches, normalize, listening, cancelListen, MANTRA_MODEL } from './mantra.js';
 import { cleanClip, echoPlayer, chime, unlockAudio } from './voice.js';
 import { measureTone, toneVsUsual, toneLog, feltVsRead, MEASURES } from './tone.js';
@@ -271,24 +272,29 @@ const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 function liveBox(e, ei) {
   const l = e.live; if (!l) return '';
   if (l.loading) return `<div class="live"><span class="muted small"><span class="spin"></span> Coach is reading set ${l.si + 1}…</span></div>`;
-  const what = x => [[x.w ? `${fmt(x.w)} ${U()}` : '', x.r ? `${x.r} reps` : ''].filter(Boolean).join(' × '), x.mantra ? `new line “${x.mantra}”` : ''].filter(Boolean).join(', ');
-  const ch = [...l.sets.map(x => `Set ${x.set}: ${what(x)}`), ...l.later.map(x => `${x.name}: ${what(x)}`)];
-  return `<div class="live"><div class="eyebrow">${l.src === 'coach' ? 'Coach' : 'App math'} · after set ${l.si + 1}</div>${fold(esc(l.say))}${ch.length ? `<span class="muted small">${ch.map(esc).join(' · ')}</span>` : ''}
+  const what = x => x.count === 0 ? 'drop it' : [[x.w ? `${fmt(x.w)} ${U()}` : '', x.r ? `${x.r} reps` : ''].filter(Boolean).join(' × '), x.count ? `${x.count} sets` : '', x.rest ? `rest ${clock(x.rest)}` : '', x.mantra ? `new line${x.set ? '' : ' for every set left'} “${x.mantra}”` : ''].filter(Boolean).join(', ');
+  const ch = [...(l.lift && what(l.lift) ? [`${e.name}: ${what(l.lift)}`] : []), ...l.sets.map(x => `Set ${x.set}: ${what(x)}`), ...l.later.map(x => `${x.name}: ${what(x)}`)];
+  return `<div class="live"><div class="eyebrow">${l.src === 'coach' ? 'Coach' : 'App math'} · ${l.note ? `your note on set ${l.si + 1}, ${l.note.scope === 'lift' ? 'rest of this lift' : 'rest of the workout'}` : `after set ${l.si + 1}`}</div>${fold(esc(l.say))}${ch.length ? `<span class="muted small">${ch.map(esc).join(' · ')}</span>` : ''}
   <div class="row">${l.applied ? '<span class="tag on">Applied</span>' : ch.length ? `<button class="btn primary sm" data-a="liveApply" data-ei="${ei}">Apply</button>` : ''}<button class="btn ghost sm" data-a="liveDismiss" data-ei="${ei}">Dismiss</button></div></div>`;
 }
 function paintLive(e) { const ei = S.active ? S.active.exercises.indexOf(e) : -1, el = $('#live' + ei); if (el) el.innerHTML = liveBox(e, ei); }
-async function askLive(e, si) {
+// note: { text, scope: 'lift' | 'all' } when the athlete wrote a note on the set and asked the coach to re-plan around it.
+async function askLive(e, si, note) {
   const w = S.active, id = w.id;
-  e.live = { loading: true, si }; paintLive(e);
+  e.live = { loading: true, si, ...(note ? { note } : {}) }; paintLive(e);
+  if (note) render(); // greys the note buttons while it works
   let res = null;
-  if (S.ai.key) { try { res = await liveCoach(w, w.exercises.indexOf(e), si); } catch (err) { toast(`${err.message} Used the app's own math.`, 4000); } }
+  if (S.ai.key) { try { res = await liveCoach(w, w.exercises.indexOf(e), si, note); } catch (err) { toast(note ? `${err.message} Your note is saved on the set.` : `${err.message} Used the app's own math.`, 4000); } }
   if (S.active?.id !== id || !S.active.exercises.includes(e)) return;
+  if (!res && note) { delete e.live; save(); return render(); } // the app's math can't read a note
   if (!res) res = liveAdjust(e, si);
+  if (note) { res.note = note; if (note.scope === 'lift') res.later = []; }
   // Show only loads that can really be set: clamp to each lift's ceiling before the athlete sees them.
   const lim = (x, t) => { if (x.w) x.w = Math.min(x.w, loadCap(exById(t.exId))); };
   res.sets.forEach(x => lim(x, e));
   res.later = res.later.filter(x => { const t = w.exercises.find(q => q !== e && norm(q.name) === norm(x.name)); if (t) lim(x, t); return !!t; });
-  e.live = { ...res, si }; save(); paintLive(e);
+  e.live = { ...res, si }; save();
+  if (note) render(); else paintLive(e);
 }
 
 // ---------- mantra: said out loud before each set, heard and checked before the set unlocks ----------
@@ -343,11 +349,12 @@ const relock = () => document.body.classList.toggle('lock', [...document.querySe
 function paintFrame() { const el = $('#mframe'); if (el) el.innerHTML = frameHtml(); relock(); }
 // Felt or read: once a line has passed, and while it replays through the set, the athlete tags it by ear.
 // The measured tone shows only after the tag, so the numbers can't steer what the ear says.
+const cap1 = t => t.charAt(0).toUpperCase() + t.slice(1);
 const mantraSlot = (e, ei, si) => needsMantra(e, e.sets[si]) ? mantraBox(e, ei, si) : feltBox(e.sets[si], `data-ei="${ei}" data-si="${si}"`, 'felt');
 function feltBox(x, at, action, tone = x?.tone) {
   if (!x || !x.said || x.said === 'skipped' || x.done) return '';
   const b = (v, l) => `<button class="${x.felt === v ? 'on' : ''}" data-a="${action}" ${at} data-v="${v}">${l}</button>`;
-  return `<div class="felt"><div class="seg-row"><span class="muted small">To your ear, that line was</span><div class="seg">${b('felt', 'Felt')}${b('read', 'Read')}</div></div>${x.felt ? toneTxt(tone) : ''}</div>`;
+  return `<div class="felt"><div class="seg-row"><span class="muted small">To your ear, that line was</span><div class="seg">${b('felt', 'Felt')}${b('read', 'Read')}</div></div>${x.felt ? toneTxt(tone) : ''}${x.gaze ? `<span class="muted small tone">${esc(cap1(gazeWords(x.gaze, { short: true })))}.</span>` : ''}</div>`;
 }
 // Percentile names, worded so that higher always means more of the named thing.
 const PR_NAME = { hnr: 'clarity', harm: 'richness', wob: 'steadiness', snd: 'sounding', fall: 'end fall', lat: 'quick start', rate: 'pace', f0: 'low pitch', rng: 'pitch range', dyn: 'loudness swing' };
@@ -387,7 +394,14 @@ async function listenFor(ei, si) {
     measureTone(clip, actx, line).then(t => { if (!t || S.active?.id !== id) return; s.tone = t; save(); if (!ui.mg) paintMantra(ei); });
     if (s.img) set('ok'); else toast('Heard it. Go.', 1600);
     const first = S.mantra.echo ? startEcho(clip, () => S.active?.id !== id || s.done || ui.view !== 'workout') : null;
-    if (s.img) await holdThenFade(first, set, () => ui.mg?.si === si && ui.mg.ei === ei, () => S.active?.id === id && !!S.active.timer && Date.now() < S.active.timer.end);
+    if (s.img) {
+      // The eye log runs while the picture holds: when the eyes left it or closed, kept on the set (s.gaze).
+      const eyes = S.mantra.eyes ? watchEyes() : null;
+      await holdThenFade(first, set, () => ui.mg?.si === si && ui.mg.ei === ei, () => S.active?.id === id && !!S.active.timer && Date.now() < S.active.timer.end);
+      const g = eyes?.stop();
+      if (g && S.active?.id === id) { s.gaze = g; save(); }
+      else if (eyes?.fail && eyes.fail !== 'browser' && ui.eyeWarned !== eyes.fail) { ui.eyeWarned = eyes.fail; toast(GAZE_WHY[eyes.fail], 4000); }
+    }
     if (ui.mg?.si === si && ui.mg.ei === ei) ui.mg = null;
     if (S.active?.id === id) render();
   } catch (err) { if (S.active?.id === id) set('error', { err: err.message }); }
@@ -652,6 +666,25 @@ function rampLine(e, ex) {
   const work = +(e.sets.find(s => +s.w > 0)?.w) || 0, wu = work && ex.load !== 'bw' ? warmups(work, ex.load === 'bb', e.ramp) : [];
   return `<p class="ramp">Warm up: ${wu.length ? wu.map(s => `${fmt(s.w)} × ${s.r}`).join(' · ') : `${e.ramp} easy ramp set${e.ramp > 1 ? 's' : ''}`}</p>`;
 }
+// ---------- notes per set: what the athlete noticed on one set, and if they ask, the coach re-plans around it ----------
+// The note goes on the last set done (before any, the next one); tapping a set's number puts it on that set instead.
+// A note box grows with what's typed instead of scrolling inside itself.
+function grow(el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 2 + 'px'; }
+function noteSi(e, ei) {
+  const pick = ui.nsi?.[ei];
+  if (pick != null && e.sets[pick]) return pick;
+  const last = e.sets.map(s => s.done).lastIndexOf(true);
+  return last >= 0 ? last : Math.max(0, e.sets.findIndex(s => !s.done));
+}
+function setNotes(e, ei) {
+  const si = noteSi(e, ei), s = e.sets[si]; if (!s) return '';
+  const others = e.sets.map((x, i) => ({ x, i })).filter(o => o.i !== si && (o.x.note || '').trim());
+  const left = e.sets.some(x => !x.done), later = S.active.exercises.some((x, i) => i > ei && x.sets.some(q => !q.done));
+  const busy = e.live?.loading, cur = S.active.exercises.findIndex(x => x.sets.some(q => !q.done)) === ei;
+  return `<div class="snote">${e.comment ? `<p class="note">Lift note: ${esc(e.comment)}</p>` : ''}${others.map(o => `<p class="muted small">Set ${o.i + 1}: ${esc(o.x.note)}</p>`).join('')}
+    <textarea class="cmt" rows="1" data-bind="active.exercises.${ei}.sets.${si}.note" placeholder="Note on set ${si + 1}: how it felt, pain, setup, what to change…" aria-label="Note on set ${si + 1}">${esc(s.note || '')}</textarea>
+    ${S.ai.key && (left || later) ? `<div class="nrow"${cur ? ' data-cur="1"' : (s.note || '').trim() ? '' : ' hidden'}><span class="muted small">Have the coach re-plan around this note:</span><div class="row">${left ? `<button class="btn sm" data-a="noteSend" data-ei="${ei}" data-si="${si}" data-scope="lift"${busy ? ' disabled' : ''}>Rest of this lift</button>` : ''}<button class="btn sm" data-a="noteSend" data-ei="${ei}" data-si="${si}" data-scope="all"${busy ? ' disabled' : ''}>Rest of the workout</button></div></div>` : ''}</div>`;
+}
 function vWorkout() {
   const w = S.active;
   const total = w.exercises.reduce((a, e) => a + e.sets.length, 0), done = w.exercises.reduce((a, e) => a + e.sets.filter(s => s.done).length, 0);
@@ -671,14 +704,14 @@ function vWorkout() {
     ${e.sets.map((s, si) => {
       const pv = lp?.sets[si];
       const pop = ui.pop && ui.pop.ei === ei && ui.pop.si === si && Date.now() - ui.pop.at < 900 ? ' pop' : '';
-      return `<div class="set ${s.done ? 'done' : ''} ${si === cur ? 'cur' : ''} ${ei === curEi && !s.done && si > cur ? 'up' : ''} ${si === cur && needsMantra(e, s) ? 'locked' : ''}${pop}"><span class="n">${si + 1}</span><span class="prev">${pv ? `${fmt(pv.w) || 'BW'}×${+pv.rl > 0 && +pv.rr > 0 ? `${pv.rl}/${pv.rr}` : pv.r}` : '—'}</span>
+      return `<div class="set ${s.done ? 'done' : ''} ${si === cur ? 'cur' : ''} ${ei === curEi && !s.done && si > cur ? 'up' : ''} ${si === cur && needsMantra(e, s) ? 'locked' : ''}${pop}"><button class="n${(s.note || '').trim() ? ' hasnote' : ''}${ui.nsi?.[ei] === si ? ' noting' : ''}" data-a="noteSet" data-ei="${ei}" data-si="${si}" aria-label="Note on set ${si + 1}">${si + 1}</button><span class="prev">${pv ? `${fmt(pv.w) || 'BW'}×${+pv.rl > 0 && +pv.rr > 0 ? `${pv.rl}/${pv.rr}` : pv.r}` : '—'}</span>
       <input inputmode="decimal" data-bind="active.exercises.${ei}.sets.${si}.w" value="${esc(s.w)}" placeholder="${ex.load === 'bw' ? 'BW' : (pv ? fmt(pv.w) : '')}" aria-label="Weight">
       ${S.exInfo[e.exId]?.sides ? `<span class="lr"><input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.rl" value="${esc(s.rl ?? '')}" placeholder="L${s.t ? ' ' + s.t : ''}" aria-label="Left reps"><input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.rr" value="${esc(s.rr ?? '')}" placeholder="R${s.t ? ' ' + s.t : ''}" aria-label="Right reps"></span>`
       : `<input inputmode="numeric" data-bind="active.exercises.${ei}.sets.${si}.r" value="${esc(s.r)}" placeholder="${s.t || (pv ? pv.r : e.repRange[0] + '–' + e.repRange[1])}" aria-label="Reps">`}
       <button class="rir" data-a="rir" data-ei="${ei}" data-si="${si}">${s.rir == null ? '–' : s.rir}</button>
       <button class="tick" data-a="done" data-ei="${ei}" data-si="${si}" aria-label="Complete set">✓</button></div>`;
     }).join('')}</div>
-    <input class="cmt" data-bind="active.exercises.${ei}.comment" value="${esc(e.comment || '')}" placeholder="Note on this lift (feel, pain, setup)…" aria-label="Note on this lift">
+    ${setNotes(e, ei)}
     <div id="live${ei}">${liveBox(e, ei)}</div>
     <div class="row"><button class="btn sm" data-a="addSet" data-ei="${ei}">+ Set</button>${e.sets.length > 1 ? `<button class="btn sm" data-a="delSet" data-ei="${ei}">− Set</button>` : ''}${S.ai.live !== 'off' && e.sets.some(s => s.done) ? `<button class="btn sm acc" data-a="liveAsk" data-ei="${ei}">Coach that set</button>` : ''}</div></section>`;
   }).join('')}
@@ -837,6 +870,8 @@ function vYou() {
     <button class="check ${S.mantra.auto ? 'on' : ''}" data-a="toggle" data-path="mantra.auto"><i></i>Start listening when rest runs out</button>
     <button class="check ${S.mantra.echo ? 'on' : ''}" data-a="toggle" data-path="mantra.echo"><i></i>Play it back in my voice through the set</button>
     ${S.mantra.echo ? `<div class="field"><span>Seconds between replays</span>${chips('mantra.gap', [[3, '3'], [5, '5'], [8, '8'], [12, '12'], [20, '20']], S.mantra.gap)}<span class="muted small">The clip that just passed, with room noise stripped out on the phone, replays until you tick the set off, or in timed cardio until the next mantra.</span></div>` : ''}
+    <button class="check ${S.mantra.eyes ? 'on' : ''}" data-a="toggle" data-path="mantra.eyes"><i></i>Log when my eyes leave the picture or close</button>
+    ${S.mantra.eyes ? `<div class="field"><span class="muted small">While a mantra picture holds through the rest, the Face ID camera notes each time you look away for more than a moment, close your eyes, or move out of view, and how long. Blinks and quick glances don't count. Only those moments are kept, on the set; no image is recorded or sent. You see it under the set, and the coach reads it. iPhone app only, with the phone facing you.</span>${isNative ? '<button class="btn sm" data-a="eyeTest">Test it</button>' : ''}</div>` : ''}
     <label class="field"><span>Transcription model</span><input data-bind="mantra.model" value="${esc(S.mantra.model)}" placeholder="${MANTRA_MODEL}" autocomplete="off" autocapitalize="off"></label>
     <div class="field"><span>Mantra pictures</span>
       <div class="phgrid">${S.mantra.imgs.map(id => `<div class="ph"><img data-pid="${esc(id)}" alt=""><button data-a="mantraImgDel" data-id="${esc(id)}" aria-label="Remove picture">×</button></div>`).join('')}
@@ -875,6 +910,7 @@ function render() {
   const same = app.dataset.view === key;
   app.dataset.view = key;
   app.innerHTML = key === 'onboard' ? vOnboard() : key === 'workout' ? vWorkout() : key === 'cardio' ? vCardio() : { today: vToday, history: vHistory, progress: vProgress, coach: vCoach, you: vYou }[key]();
+  app.querySelectorAll('textarea.cmt').forEach(grow);
   const tabs = $('#tabs');
   tabs.hidden = key === 'onboard' || key === 'workout' || key === 'cardio';
   tabs.innerHTML = ['today', 'history', 'progress', 'coach', 'you'].map(t => `<button class="${ui.tab === t ? 'on' : ''}" data-a="tab" data-t="${t}">${icon(t)}<span>${t[0].toUpperCase() + t.slice(1)}</span></button>`).join('');
@@ -977,7 +1013,7 @@ function historySheet(id) {
   const st = workoutStats(w);
   openSheet(`<div class="eyebrow">${dateLabel(w.start)} · ${new Date(w.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div><h2>${esc(w.title)}</h2>
   ${w.cardio ? `<p>${cardioTxt(w.cardio)}</p>` : `<p class="muted small">${st.minutes} min · ${st.sets} sets · ${Math.round(st.volume).toLocaleString()} ${U()}${w.checkin?.energy ? ` · energy ${w.checkin.energy}/5` : ''}</p>
-  ${w.exercises.map(e => `<div class="hx"><b>${esc(e.name)}</b>${e.comment ? `<span class="note">${esc(e.comment)}</span>` : ''}${e.plan ? `<span class="muted small">Asked for ${e.plan.n} × ${e.plan.w ? fmt(e.plan.w) + ' × ' : ''}${e.plan.lo}–${e.plan.hi} · ${verdict(e)}</span>` : ''}${e.sets.map((s, i) => `<div class="hs"><span class="muted">${i + 1}</span><span>${fmt(s.w) || 'BW'} × ${s.r}${+s.rl > 0 && +s.rr > 0 ? ` <small class="muted">L ${s.rl} · R ${s.rr}</small>` : ''}${s.rir != null ? ` <small class="muted">RIR ${s.rir}</small>` : ''}</span><span class="muted small">${+s.w ? 'e1RM ' + Math.round(e1rm(s.w, s.r)) : ''}</span></div>`).join('')}</div>`).join('')}
+  ${w.exercises.map(e => `<div class="hx"><b>${esc(e.name)}</b>${e.comment ? `<span class="note">${esc(e.comment)}</span>` : ''}${e.plan ? `<span class="muted small">Asked for ${e.plan.n} × ${e.plan.w ? fmt(e.plan.w) + ' × ' : ''}${e.plan.lo}–${e.plan.hi} · ${verdict(e)}</span>` : ''}${e.sets.map((s, i) => `<div class="hs"><span class="muted">${i + 1}</span><span>${fmt(s.w) || 'BW'} × ${s.r}${+s.rl > 0 && +s.rr > 0 ? ` <small class="muted">L ${s.rl} · R ${s.rr}</small>` : ''}${s.rir != null ? ` <small class="muted">RIR ${s.rir}</small>` : ''}${s.gaze ? ` <small class="muted">eyes ${s.gaze.on}%</small>` : ''}</span><span class="muted small">${+s.w ? 'e1RM ' + Math.round(e1rm(s.w, s.r)) : ''}</span></div>${s.note ? `<span class="note small">Set ${i + 1}: ${esc(s.note)}</span>` : ''}`).join('')}</div>`).join('')}
   ${postForm(w)}
   <div class="row"><button class="btn" data-a="histRepeat" data-id="${w.id}">Do it again</button><button class="btn" data-a="histTpl" data-id="${w.id}">Save as template</button></div>`}
   <button class="btn ghost wide danger" data-a="histDel" data-id="${w.id}">Delete session</button>`);
@@ -1158,9 +1194,44 @@ const A = {
   liveApply(el) {
     const w = S.active, ei = +el.dataset.ei, e = w.exercises[ei], l = e.live; if (!l) return;
     const put = (x, t, s) => { if (x.w) { s.w = fmt(Math.min(x.w, loadCap(exById(t.exId)))); } if (x.r) { s.t = x.r; s.r = ''; delete s.rl; delete s.rr; } if (x.mantra && !s.said) s.mantra = x.mantra; };
+    // A lift as a whole: its rest, how many sets it has (sets already done or said stay), one line for every set left.
+    const whole = (x, t) => {
+      if (x.rest) t.restSec = x.rest;
+      if (x.count) {
+        const keep = t.sets.filter(q => q.done || q.said).length, n = Math.max(keep, 1, x.count);
+        while (t.sets.length > n && !t.sets.at(-1).done && !t.sets.at(-1).said) t.sets.pop();
+        while (t.sets.length < n) { const z = t.sets.at(-1) || {}; t.sets.push({ w: z.w ?? '', r: '', ...(z.t ? { t: z.t } : {}), ...(z.mantra ? { mantra: z.mantra } : {}), rir: null, done: false }); } // an added set carries the newest line, not the lift's old one
+      }
+      if (x.mantra) { t.mantra = x.mantra; t.sets.filter(q => !q.done && !q.said).forEach(q => { q.mantra = x.mantra; }); }
+    };
+    if (l.lift) whole(l.lift, e);
     for (const x of l.sets) { const s = e.sets[x.set - 1]; if (s && !s.done) put(x, e, s); }
-    for (const x of l.later) { const t = w.exercises.find((q, i) => i !== ei && norm(q.name) === norm(x.name)); if (t) t.sets.filter(s => !s.done).forEach(s => put(x, t, s)); }
-    l.applied = true; (e.coached = e.coached || []).push({ si: l.si, say: String(l.say).slice(0, 600) }); save(); render();
+    for (const x of l.later) {
+      const ti = w.exercises.findIndex((q, i) => i !== ei && norm(q.name) === norm(x.name)), t = w.exercises[ti]; if (!t) continue;
+      if (x.count === 0) { if (!t.sets.some(q => q.done || q.said)) { w.exercises.splice(ti, 1); ui.nsi = {}; } continue; }
+      whole(x, t); t.sets.filter(s => !s.done).forEach(s => put({ ...x, mantra: null }, t, s));
+    }
+    l.applied = true; (e.coached = e.coached || []).push({ si: l.si, say: String(l.say).slice(0, 600), ...(l.note ? { note: l.note.text, scope: l.note.scope } : {}) }); save(); render();
+  },
+  noteSet(el) { (ui.nsi ||= {})[el.dataset.ei] = +el.dataset.si; render(); setTimeout(() => $(`textarea[data-bind="active.exercises.${el.dataset.ei}.sets.${el.dataset.si}.note"]`)?.focus(), 50); },
+  noteSend(el) {
+    const e = S.active.exercises[el.dataset.ei], si = +el.dataset.si, text = (e.sets[si]?.note || '').trim();
+    if (!text) { toast('Write the note first.'); $(`textarea[data-bind="active.exercises.${el.dataset.ei}.sets.${si}.note"]`)?.focus(); return; }
+    if (e.live?.loading) return;
+    save(); askLive(e, si, { text, scope: el.dataset.scope });
+  },
+  async eyeTest() {
+    const words = { on: 'On the screen', away: 'Looking away', closed: 'Eyes closed', gone: "Can't see your face" };
+    openSheet(`<div class="eyebrow">Eye log</div><h2>Test it</h2><p class="muted small">Hold the phone where it sits during rest. Look at it, look across the room, close your eyes for a second, turn away. The words should follow you. Blinks and quick glances don't count in the real log.</p>
+      <div class="eyelive"><b id="eyeState">Starting the camera…</b><span class="muted small num" id="eyeNum"></span></div><button class="btn wide" data-a="closeSheet">Done</button>`);
+    let off = false;
+    const r = await gazeStart(x => {
+      const a = $('#eyeState'); if (!a) { if (!off) { off = true; gazeStop(); } return; }
+      a.textContent = words[classify(x)];
+      const n = $('#eyeNum'), cm = v => Math.round(v * 100);
+      if (n) n.textContent = x.face ? `${x.hit?.length ? `gaze ${cm(Math.abs(x.hit[0]))} cm ${x.hit[0] < 0 ? 'left' : 'right'} of the camera, ${cm(Math.abs(x.hit[1]))} cm ${x.hit[1] < 0 ? 'below' : 'above'} it` : 'gaze not toward the phone'} · ${cm(x.dist || 0)} cm away · lids ${Math.round((x.blink?.[0] || 0) * 100)}/${Math.round((x.blink?.[1] || 0) * 100)}` : '';
+    });
+    if (!r.ok) { const a = $('#eyeState'); if (a) a.textContent = GAZE_WHY[r.reason] || 'Eye log unavailable.'; }
   },
   startDraft() { const d = S.draft; S.draft = null; startPlan(d); },
   draftTpl() { S.templates.push(planToTpl(S.draft)); save(); render(); toast('Saved to templates'); },
@@ -1198,7 +1269,7 @@ const A = {
     if (!(+s.r > 0)) { if (+s.t > 0) s.r = String(s.t); else if (pv) s.r = String(pv.r); else { toast('Enter your reps first'); el.parentNode.querySelectorAll('input')[1]?.focus(); return; } }
     if (s.w === '' && pv && +pv.w > 0) s.w = fmt(pv.w);
     const best = bestE1rm(ex.exId), mine = e1rm(s.w, s.r), sess = Math.max(0, ...ex.sets.filter(x => x.done).map(x => e1rm(x.w, x.r)));
-    s.done = true; if (echo?.s === s) stopEcho();
+    s.done = true; if (echo?.s === s) stopEcho(); if (ui.nsi) delete ui.nsi[el.dataset.ei];
     haptic('set'); ui.pop = { ei: +el.dataset.ei, si, at: Date.now() }; // the tick pops on the re-render below
     const nx = ex.sets[si + 1]; if (nx && !nx.done && nx.w === '') nx.w = s.w;
     if (best > 0 && mine > best + 0.01 && mine > sess) toast(`PR. Estimated 1RM ${Math.round(mine)} ${U()} on ${ex.name}.`, 3500);
@@ -1226,7 +1297,7 @@ const A = {
   cancelWorkout() { if (!confirm('Discard this workout? Nothing from it will be saved.')) return; if (ui.cm) { cancelListen(); ui.cm = null; } S.active = null; ui.view = null; save(); render(); },
   finish() {
     const w = S.active, undone = w.exercises.reduce((a, e) => a + e.sets.filter(s => !s.done).length, 0);
-    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.ramp ? { ramp: e.ramp } : {}), ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(s => ({ ...s, line: s.said ? s.line || s.tone?.line || mantraFor(e, s) : '' })).map(({ w, r, rir, rl, rr, said, line, tone, felt, tries }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}), ...(said ? { mantra: said === 'skipped' ? 'skipped' : 'said', said, line } : {}), ...(tone ? { tone } : {}), ...(felt ? { felt } : {}), ...(tries > 1 ? { tries } : {}) })) })).filter(e => e.sets.length);
+    const exs = w.exercises.map(e => ({ exId: e.exId, name: e.name, repRange: e.repRange, rir: e.rir, restSec: e.restSec, note: e.note, comment: (e.comment || '').trim(), plan: e.plan, ...(e.ramp ? { ramp: e.ramp } : {}), ...(e.coached?.length ? { coached: e.coached } : {}), sets: e.sets.filter(s => s.done && +s.r > 0).map(s => ({ ...s, line: s.said ? s.line || s.tone?.line || mantraFor(e, s) : '' })).map(({ w, r, rir, rl, rr, said, line, tone, felt, tries, gaze, note }) => ({ w, r, rir, done: true, ...(+rl > 0 && +rr > 0 ? { rl: +rl, rr: +rr } : {}), ...(said ? { mantra: said === 'skipped' ? 'skipped' : 'said', said, line } : {}), ...(tone ? { tone } : {}), ...(felt ? { felt } : {}), ...(tries > 1 ? { tries } : {}), ...(gaze ? { gaze } : {}), ...((note || '').trim() ? { note: note.trim() } : {}) })) })).filter(e => e.sets.length);
     if (!exs.length) { if (confirm('Nothing logged. Discard this workout?')) { S.active = null; ui.view = null; save(); render(); } return; }
     if (undone && !confirm(`${undone} set${undone > 1 ? 's' : ''} not checked off. Finish anyway?`)) return;
     const prs = exs.map(e => { const from = bestE1rm(e.exId), to = Math.max(...e.sets.map(s => e1rm(s.w, s.r))); return from > 0 && to > from + 0.01 ? { name: e.name, from: Math.round(from), to: Math.round(to) } : null; }).filter(Boolean);
@@ -1332,6 +1403,7 @@ document.addEventListener('input', e => {
   const el = e.target;
   if (el.dataset.filter) { const q = el.value.toLowerCase().trim(); el.closest('.panel').querySelectorAll(el.dataset.filter).forEach(r => { r.hidden = !!q && !r.dataset.s.includes(q); }); el.closest('.panel').querySelectorAll('.pk-h').forEach(h => { h.hidden = !!q; }); return; }
   if (!el.dataset.bind) return;
+  if (el.matches('.snote textarea')) { grow(el); const r = el.parentNode.querySelector('.nrow'); if (r) r.hidden = !el.value.trim() && !r.dataset.cur; }
   setPath(el.dataset.bind, el.dataset.num ? (el.value === '' ? '' : +el.value) : el.value);
   const lr = /^(active\.exercises\.\d+\.sets\.\d+)\.r[lr]$/.exec(el.dataset.bind); // per-side reps: the weaker side is the set's count
   if (el.dataset.bind.startsWith('today.food.')) syncFood();

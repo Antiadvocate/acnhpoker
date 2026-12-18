@@ -4,6 +4,7 @@ import { S, DAY, dayKey, weekFrom, fmt, allExercises, isAvailable, exById, findE
 import { makeExercise, estMinutes, needMap, increment, trainingFlags, weekPace } from './engine.js';
 import { nutritionView } from './nutrition.js';
 import { toneLog, toneVsUsual, feltVsRead } from './tone.js';
+import { gazeWords } from './gaze.js';
 
 const API = 'https://openrouter.ai/api/v1';
 const headers = () => ({ 'Content-Type': 'application/json', Authorization: `Bearer ${S.ai.key}`, 'X-Title': 'Hyper' });
@@ -78,6 +79,8 @@ export async function chat(messages, { onToken, json = false, signal, model, kin
 
 // ---------- context ----------
 const sides = s => +s.rl > 0 || +s.rr > 0 ? `(L${s.rl || '?'}/R${s.rr || '?'})` : '';
+// The athlete's notes on single sets (words: left out from before a new direction).
+const setNotesTxt = (e, w) => { const n = isOld(w.start) ? [] : e.sets.map((s, i) => (s.note || '').trim() && `set ${i + 1}: "${s.note.trim()}"`).filter(Boolean); return n.length ? ` {athlete's notes on sets: ${n.join('; ')}}` : ''; };
 const setsTxt = ex => doneSets(ex).map(s => `${fmt(s.w) || 'BW'}x${s.r}${sides(s)}${s.rir != null ? `@${s.rir}` : ''}`).join(',');
 
 // Equipment with the athlete's own limits and quirks attached; shared by every prompt.
@@ -132,12 +135,14 @@ export const foodTxt = (f, at = Date.now()) => {
 // ---------- mantras, as a coach who heard every line would know them ----------
 const tagOf = f => f === 'felt' ? 'FELT' : f === 'read' ? 'READ' : 'untagged';
 // One line's reading: the athlete's tag, the app's two scores against their usual, how hard it was to get out.
-function lineTxt(t, felt, tries, log) {
+// gaze: the eye log of the rest after the line passed (while its picture held), when there is one.
+function lineTxt(t, felt, tries, log, gaze) {
   const b = [tagOf(felt)], u = t && toneVsUsual(t, log);
   if (u && u.index != null) b.push(`tone ${u.index}, confidence ${u.conf ?? '?'} (end fall ${u.pr.fall ?? '?'}, quick start ${u.pr.lat ?? '?'}, pace ${u.pr.rate ?? '?'}, low pitch ${u.pr.f0 ?? '?'})`);
   else if (t) b.push('scores still calibrating');
   if (tries > 1) b.push(`${tries} tries before the phone heard it`);
   if (t?.lat != null) b.push(`started ${fmt(Math.round(t.lat * 10) / 10)}s after the cue`);
+  if (gaze) b.push(`then, while its picture held: ${gazeWords(gaze)}`);
   return b.join('; ');
 }
 const setResult = (e, s) => s.done && +s.r > 0 ? `then ${fmt(s.w) || 'BW'}x${s.r} vs target ${s.t || e.repRange.join('-')}${s.rir != null ? ` @RIR ${s.rir}` : ''}` : 'set not finished';
@@ -154,13 +159,18 @@ export function mantraTxt() {
   const said = rows.filter(r => r.cardio || r.s.said !== 'skipped'), n = f => said.filter(r => (r.felt || null) === f).length;
   const hit = r => !r.cardio && r.s.done && +r.s.r > 0 ? +r.s.r >= (+r.s.t || r.e.repRange[0]) : null;
   const after = list => { const h = list.map(hit).filter(x => x != null); return h.length ? `${Math.round(100 * h.filter(Boolean).length / h.length)}% of ${h.length} sets reached the rep target` : 'no finished sets'; };
-  const L = [`MANTRAS (last 28 days). Before each set, and at intervals in timed cardio and in the warm-up before lifting, the athlete says a line out loud and the phone has to hear it. Computed by the app from their voice: TONE is the sound itself (clarity, harmonics, steadiness, how sustained); CONFIDENCE is the delivery cues research ties to sounding sure and committed (pitch falling at the end, a quick start after the cue, pace, lower pitch with range, loudness swing). Both are 0-100 against the athlete's own usual on the same microphone, 50 = usual, and both are an experiment. FELT/READ is the athlete's own ear, tagged while their voice played back, and it outranks both scores. Read this like a coach who heard every line: which lines landed and which were only read, whether the sets after them went differently, and what it says about where their head is today and over the weeks. Let it shape the lines you write next (what they say still follows the athlete's standing instructions), and name what you notice when it matters.`];
+  const L = [`MANTRAS (last 28 days). Before each set, and at intervals in timed cardio and in the warm-up before lifting, the athlete says a line out loud and the phone has to hear it. Computed by the app from their voice: TONE is the sound itself (clarity, harmonics, steadiness, how sustained); CONFIDENCE is the delivery cues research ties to sounding sure and committed (pitch falling at the end, a quick start after the cue, pace, lower pitch with range, loudness swing). Both are 0-100 against the athlete's own usual on the same microphone, 50 = usual, and both are an experiment. FELT/READ is the athlete's own ear, tagged while their voice played back, and it outranks both scores. EYES (lifts, when the athlete has mantra pictures): after the line passes, the picture holds through the rest while their voice plays back, and the phone's Face ID camera logs when their eyes left the picture or closed and for how long (blinks and glances under a second don't count). Eyes closed may be deliberate listening rather than drifting; read it with their tag and their instructions. Read this like a coach who heard every line: which lines landed and which were only read, whether the sets after them went differently, and what it says about where their head is today and over the weeks. Let it shape the lines you write next (what they say still follows the athlete's standing instructions), and name what you notice when it matters.`];
   L.push(`- Said ${said.length}, skipped ${rows.length - said.length}. Tagged: ${n('felt')} felt, ${n('read')} read, ${n(null)} untagged.`);
   if (n('felt') || n('read')) L.push(`- Sets after FELT lines: ${after(said.filter(r => r.felt === 'felt'))}; after READ lines: ${after(said.filter(r => r.felt === 'read'))}; after untagged: ${after(said.filter(r => !r.felt))}.`);
   const scored = said.filter(r => r.t).map(r => ({ r, u: toneVsUsual(r.t, log) })).filter(x => x.u.index != null);
   if (scored.length >= 6) {
     const split = k => { const has = scored.filter(x => x.u[k] != null); return `at or above usual: ${after(has.filter(x => x.u[k] >= 50).map(x => x.r))}; below: ${after(has.filter(x => x.u[k] < 50).map(x => x.r))}`; };
     L.push(`- Sets after lines with TONE ${split('index')}. With CONFIDENCE ${split('conf')}.`);
+  }
+  const eyed = said.filter(r => r.s?.gaze);
+  if (eyed.length) {
+    const on = list => { const v = list.map(r => r.s.gaze.on); return v.length ? `${Math.round(v.reduce((a, b) => a + b, 0) / v.length)}% on average over ${v.length}` : 'none logged'; };
+    L.push(`- EYES while the picture held (${eyed.length} rests): on the picture ${on(eyed)}; FELT lines ${on(eyed.filter(r => r.felt === 'felt'))}, READ lines ${on(eyed.filter(r => r.felt === 'read'))}. Looked away ${eyed.reduce((a, r) => a + (r.s.gaze.away?.n || 0), 0)}×, closed ${eyed.reduce((a, r) => a + (r.s.gaze.closed?.n || 0), 0)}×, out of view ${eyed.reduce((a, r) => a + (r.s.gaze.gone?.n || 0), 0)}×. Sets after rests with eyes on 80%+: ${after(eyed.filter(r => r.s.gaze.on >= 80))}; under 80%: ${after(eyed.filter(r => r.s.gaze.on < 80))}.`);
   }
   const fr = feltVsRead(log);
   if (fr.measures.length) L.push(`- How felt lines differ from read ones in sound (${fr.felt} felt vs ${fr.read} read): ${fr.measures.filter(m => Math.abs(m.d) >= 0.3).map(m => `felt ${(m.d > 0) === m.up ? m.more : m.less} on ${m.name.toLowerCase()} (${Math.abs(m.d).toFixed(1)} SD)`).join('; ') || 'no measure differs yet'}${fr.guess ? `. From the sound alone the app sorts ${fr.guess.right} of ${fr.guess.of} tagged lines the way the athlete did (always guessing their commoner tag: ${fr.guess.chance}%)` : ''}.`);
@@ -172,7 +182,7 @@ export function mantraTxt() {
   if (per.length) L.push(`- Per session: ${per.join(' | ')}`);
   const before = rows.filter(r => isOld(r.w.start)).length; rows.splice(0, rows.length, ...rows.filter(r => !isOld(r.w.start)));
   if (before) L.push(`- ${before} line${before > 1 ? 's' : ''} from before the athlete changed direction on ${dayTxt(S.ai.since)} count in the numbers above; their words are left out.`);
-  if (rows.length) L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.wu ? `${r.w.title}, warm-up` : r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${r.s.line || (r.s.mantra !== 'skipped' && r.s.mantra) || r.e.mantra || '(line not kept)'}"` : `"${r.s?.line || r.t?.line || (r.s?.said !== 'said' && r.s?.said) || '(line not kept)'}" — ${lineTxt(r.t, r.felt, r.tries, log)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
+  if (rows.length) L.push(`- Recent lines, oldest first:\n${rows.slice(-24).map(r => `  · ${dayTxt(r.w.start)} ${r.wu ? `${r.w.title}, warm-up` : r.cardio ? r.w.title : `${r.e.name} set ${r.si + 1}`}: ${!r.cardio && r.s.said === 'skipped' ? `SKIPPED "${r.s.line || (r.s.mantra !== 'skipped' && r.s.mantra) || r.e.mantra || '(line not kept)'}"` : `"${r.s?.line || r.t?.line || (r.s?.said !== 'said' && r.s?.said) || '(line not kept)'}" — ${lineTxt(r.t, r.felt, r.tries, log, r.s?.gaze)}`}${r.cardio ? '' : `; ${setResult(r.e, r.s)}`}`).join('\n')}`);
   return L.join('\n');
 }
 
@@ -199,7 +209,7 @@ export function buildContext(checkin) {
     for (const w of ws) {
       const st = workoutStats(w), day = new Date(w.start).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
       if (w.cardio) { const c = w.cardio; L.push(`- ${day}: ${wTitle(w)} (cardio) — ${fmt(c.min)} min${c.dist ? `, ${c.dist} mi` : ''}${c.incline ? `, incline ${c.incline}%` : ''}${c.speed ? `, ${c.speed} mph` : ''}${c.hr ? `, avg HR ${c.hr}` : ''}${c.cal ? `, ${c.cal} active kcal` : ''}${c.mantra ? `, mantra said ${c.mantra.said}x${c.mantra.skipped ? `, skipped ${c.mantra.skipped}` : ''}` : ''}${c.plan ? ` || PLANNED: ${c.plan.name || c.plan.kind} ${fmt(c.plan.min)} min${c.plan.rx ? ` (${c.plan.rx})` : ''}; GOT THROUGH ${c.done ? `${fmt(Math.round(c.done.sec / 6) / 10)} min, ${c.done.segs}/${c.plan.segs} segments${c.plan.hard ? `, ${c.done.hard}/${c.plan.hard} hard intervals` : ''}` : '?'}` : ''}${postTxt(w)}`); continue; }
-      L.push(`- ${day}: ${wTitle(w)} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}${foodTxt(w.checkin?.food, w.start) ? `, eaten before: ${foodTxt(w.checkin.food, w.start)}` : ''}${wuTxt(w)}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${eName(w, e)}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''}${rampTxt(e)} ${setsTxt(e)}${e.comment && !isOld(w.start) ? ` {athlete note: ${e.comment}}` : ''}${e.coached?.length && !isOld(w.start) ? ` {targets changed mid-session by the coach: ${e.coached.map(c => `after set ${c.si + 1}: ${c.say}`).join(' / ')}}` : ''}`).join('; ')}${(() => { const all = w.exercises.flatMap(e => e.sets).filter(x => x.mantra), k = all.filter(x => x.mantra === 'skipped').length; return k ? ` {mantra skipped on ${k} of ${all.length} sets}` : ''; })()}${postTxt(w)}`);
+      L.push(`- ${day}: ${wTitle(w)} (${st.minutes}m${w.planned ? ` vs ${w.planned.est}m estimated; ${st.sets}/${w.planned.sets} prescribed sets done` : ''}${w.checkin?.energy ? `, energy ${w.checkin.energy}` : ''}${foodTxt(w.checkin?.food, w.start) ? `, eaten before: ${foodTxt(w.checkin.food, w.start)}` : ''}${wuTxt(w)}): ${w.exercises.filter(e => doneSets(e).length).map(e => `${eName(w, e)}${e.plan ? ` [Rx ${e.plan.n}x${e.plan.w ? e.plan.w + 'x' : ''}${e.plan.lo}-${e.plan.hi} @${e.plan.rir}]` : ''}${rampTxt(e)} ${setsTxt(e)}${e.comment && !isOld(w.start) ? ` {athlete note: ${e.comment}}` : ''}${setNotesTxt(e, w)}${e.coached?.length && !isOld(w.start) ? ` {targets changed mid-session by the coach: ${e.coached.map(c => `after set ${c.si + 1}${c.note ? ` (asked by the athlete's note, for the rest of the ${c.scope === 'lift' ? 'lift' : 'workout'})` : ''}: ${c.say}`).join(' / ')}}` : ''}`).join('; ')}${(() => { const all = w.exercises.flatMap(e => e.sets).filter(x => x.mantra), k = all.filter(x => x.mantra === 'skipped').length; return k ? ` {mantra skipped on ${k} of ${all.length} sets}` : ''; })()}${postTxt(w)}`);
     }
   } else L.push('RECENT SESSIONS: none logged yet.');
   const top = trainedExercises().slice(0, 8).map(({ ex }) => {
@@ -422,18 +432,22 @@ export async function writePlaybook() {
 function liveMantra(w, e, s) {
   if (!S.mantra.on) return [];
   const log = toneLog(), out = [];
-  if (s.said) out.push(`MANTRA BEFORE THIS SET: ${s.said === 'skipped' ? 'skipped' : `"${s.line || s.tone?.line || s.said}" — ${lineTxt(s.tone, s.felt, s.tries, log)}`}`);
+  if (s.said) out.push(`MANTRA BEFORE THIS SET: ${s.said === 'skipped' ? 'skipped' : `"${s.line || s.tone?.line || s.said}" — ${lineTxt(s.tone, s.felt, s.tries, log, s.gaze)}`}`);
   const earlier = w.exercises.flatMap(x => x.sets.map((q, k) => ({ x, q, k }))).filter(o => o.q.said && o.q !== s && o.q.done);
   if (earlier.length) out.push(`EARLIER LINES THIS SESSION (tag; tone/confidence vs usual): ${earlier.slice(-10).map(({ x, q, k }) => { const u = q.tone && toneVsUsual(q.tone, log); return `${x.name} set ${k + 1}: ${q.said === 'skipped' ? 'skipped' : `${tagOf(q.felt)}${u && u.index != null ? ` ${u.index}/${u.conf ?? '?'}` : ''}`}`; }).join('; ')}`);
   return out;
 }
-export async function liveCoach(w, ei, si) {
+// note: { text, scope: 'lift' | 'all' } when the athlete wrote a note on set si and asked for the rest of the lift,
+// or of the workout, to be re-planned around it. Then the coach may also change rest, the number of sets, drop a later
+// lift, and rewrite the line of every remaining set in scope.
+export async function liveCoach(w, ei, si, note) {
   const e = w.exercises[ei], ex = exById(e.exId), s = e.sets[si], u = S.profile.units, p = S.profile, lp = lastPerf(e.exId), cap = loadCap(ex), inc = increment(ex);
-  const st = x => `${fmt(x.w) || 'BW'}x${x.r}${sides(x)}${x.rir != null ? `@${x.rir}` : ''}`;
+  const nt = x => (x.note || '').trim() ? ` [athlete's note: "${x.note.trim()}"]` : '';
+  const st = x => `${fmt(x.w) || 'BW'}x${x.r}${sides(x)}${x.rir != null ? `@${x.rir}` : ''}${nt(x)}`;
   const row = (x, i) => {
     const todo = x.sets.map((q, k) => ({ q, k })).filter(o => !o.q.done), c = loadCap(exById(x.exId));
-    const line = q => x === e && S.mantra.on ? ` line "${String(q.mantra || x.mantra || S.mantra.text || '').slice(0, 400)}"` : '';
-    return `${i + 1}. ${x.name} [Rx ${x.plan ? `${x.plan.n}x${x.plan.w ? x.plan.w + 'x' : ''}${x.plan.lo}-${x.plan.hi}` : `${x.sets.length}x${x.repRange[0]}-${x.repRange[1]}`} @RIR ${x.rir}, rest ${x.restSec}s${isFinite(c) ? `, max load ${fmt(c)}` : ''}] done: ${x.sets.filter(q => q.done).map(st).join(', ') || 'none'}; remaining: ${todo.map(o => `set ${o.k + 1} ${fmt(o.q.w) || '?'}x${o.q.t || x.repRange.join('-')}${line(o.q)}`).join(', ') || 'none'}`;
+    const line = q => (x === e || note?.scope === 'all') && S.mantra.on && !q.said ? ` line "${q.mantra || x.mantra || S.mantra.text || ''}"` : '';
+    return `${i + 1}. ${x.name} [Rx ${x.plan ? `${x.plan.n}x${x.plan.w ? x.plan.w + 'x' : ''}${x.plan.lo}-${x.plan.hi}` : `${x.sets.length}x${x.repRange[0]}-${x.repRange[1]}`} @RIR ${x.rir}, rest ${x.restSec}s${isFinite(c) ? `, max load ${fmt(c)}` : ''}] done: ${x.sets.filter(q => q.done).map(st).join(', ') || 'none'}; remaining: ${todo.map(o => `set ${o.k + 1} ${fmt(o.q.w) || '?'}x${o.q.t || x.repRange.join('-')}${line(o.q)}${nt(o.q)}`).join(', ') || 'none'}`;
   };
   const L = [
     `ATHLETE: hypertrophy, ${p.experience}, units ${u}.${p.notes ? ` BODY NOTES (hard constraints): ${p.notes}` : ''}`,
@@ -446,24 +460,30 @@ export async function liveCoach(w, ei, si) {
     exNote(e.exId) && `ATHLETE'S STANDING NOTE ON THIS LIFT: ${exNote(e.exId)}`,
     e.comment && `ATHLETE NOTE ON THIS LIFT TODAY: ${e.comment}`,
     ...liveMantra(w, e, s),
-    `JUST LOGGED: ${e.name}, set ${si + 1}: ${st(s)}. Target was ${fmt(s.w) || 'BW'} x ${s.t || e.repRange.join('-')} @RIR ${e.rir}. ${inc ? `Smallest load step on this lift: ${inc} ${u}.` : 'Bodyweight lift: the number is added load.'}${isFinite(cap) ? ` It cannot go above ${fmt(cap)} ${u}.` : ''}`,
+    (() => { const asked = w.exercises.flatMap(x => (x.coached || []).filter(c => c.note).map(c => `${x.name} set ${c.si + 1}: "${c.note}" (for the rest of the ${c.scope === 'lift' ? `${x.name}` : 'workout'})`)); return asked.length ? `NOTES THE ATHLETE ASKED YOU TO ACT ON EARLIER THIS SESSION, oldest first (each still holds for what it covered unless a newer note says otherwise; keep lines and changes consistent with them): ${asked.join('; ')}` : ''; })(),
+    note && `THE ATHLETE'S NOTE ON ${e.name.toUpperCase()} SET ${si + 1}${s.done ? '' : ' (written before doing it)'}: "${note.text}". They asked you to re-plan ${note.scope === 'lift' ? `the rest of ${e.name} only (its remaining sets; leave later lifts alone)` : `the rest of the workout: the remaining sets of ${e.name} and every later lift`} around it.`,
+    `${s.done ? `JUST LOGGED: ${e.name}, set ${si + 1}: ${st(s)}. Target was` : `NEXT UP: ${e.name}, set ${si + 1}, target`} ${fmt(s.w) || 'BW'} x ${s.t || e.repRange.join('-')} @RIR ${e.rir}. ${inc ? `Smallest load step on this lift: ${inc} ${u}.` : 'Bodyweight lift: the number is added load.'}${isFinite(cap) ? ` It cannot go above ${fmt(cap)} ${u}.` : ''}`,
   ].filter(Boolean);
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 30000);
   let text;
   try {
     text = await chat([
-      { role: 'system', content: `${rulesTop()}You are the coach inside a hypertrophy app, talking to the athlete in the rest between sets. Read the set they just logged against its target and re-aim the rest of the session. Reps in the tank are the signal: far more reps or more in the tank than targeted means the load is too light, so raise it enough that the next set lands in the rep range at the target RIR (estimate from reps-to-failure, do not creep up by one step when they are 15 reps over); short of the range or grinding means lower it or cut the rep target. Expect about one rep lost per set to fatigue. If the load cannot go up (equipment max, no smaller step), raise reps, slow the lowering or add a pause instead. If the set was on target, say so and change nothing. Only loads that can actually be set: multiples of the load step, never above a max. If this set changes what you expect on later lifts for the same muscles, adjust those too; otherwise leave them alone. ${TONE[S.ai.tone] || TONE.blunt}
+      { role: 'system', content: `${rulesTop()}You are the coach inside a hypertrophy app, talking to the athlete in the rest between sets. ${note ? `The athlete wrote a note on a set and asked you to re-plan ${note.scope === 'lift' ? 'the rest of this lift' : 'the rest of the workout'} around it. The note is them speaking now, about this session: do what it asks for the rest of ${note.scope === 'lift' ? 'this lift' : 'the session'}, and where it conflicts with their standing instructions for today, the note wins for today; whatever it doesn't touch still follows the standing instructions. It may change several things at once: loads, reps, rest, how many sets are left, dropping a later lift that hasn't started, and the mantra lines. If it bears on the lines (what they are about, how they sound, the voice), rewrite the line of EVERY remaining set in scope, not only the next one. If it reports pain, work around it (lighter, fewer, a range that doesn't hurt) and say so. Then also ` : ''}Read the set they just logged against its target and re-aim the rest of the session. Reps in the tank are the signal: far more reps or more in the tank than targeted means the load is too light, so raise it enough that the next set lands in the rep range at the target RIR (estimate from reps-to-failure, do not creep up by one step when they are 15 reps over); short of the range or grinding means lower it or cut the rep target. Expect about one rep lost per set to fatigue. If the load cannot go up (equipment max, no smaller step), raise reps, slow the lowering or add a pause instead. If the set was on target, say so and change nothing. Only loads that can actually be set: multiples of the load step, never above a max. If this set changes what you expect on later lifts for the same muscles, adjust those too; otherwise leave them alone. ${TONE[S.ai.tone] || TONE.blunt}
 ${S.mantra.on ? 'Before each set the athlete says a line out loud; you see how the last one landed (their own felt/read tag outranks the app\'s scores). If a different line would serve a remaining set better, give it as "mantra" for that set, written the way their standing instructions say; otherwise leave it null. ' : ''}
-Reply with ONLY this JSON: {"say": string (max 2 short sentences to the athlete, with the numbers), "sets": [{"set": integer (set number of a REMAINING set of this lift), "weight": number|null, "reps": integer${S.mantra.on ? ', "mantra": string|null (a new line for that set, or null to keep it)' : ''}}], "later": [{"name": string (exact name of a later lift in this session), "weight": number|null, "reps": integer|null}]}` },
+Reply with ONLY this JSON: {"say": string (max 2 short sentences to the athlete, with the numbers), "sets": [{"set": integer (set number of a REMAINING set of this lift), "weight": number|null, "reps": integer${S.mantra.on ? ', "mantra": string|null (a new line for that set, or null to keep it)' : ''}}], ${note ? `"lift": {"rest": integer|null (new rest in seconds for this lift), "count": integer|null (new TOTAL number of sets for this lift, done ones included)${S.mantra.on ? ', "mantra": string|null (one line for every remaining set of this lift; per-set lines in "sets" override it)' : ''}}, ` : ''}"later": [{"name": string (exact name of a later lift in this session), "weight": number|null, "reps": integer|null${note ? `, "rest": integer|null, "count": integer|null (new total number of sets; 0 drops a lift that hasn't started)${S.mantra.on ? ', "mantra": string|null (one line for all its sets)' : ''}` : ''}}]}${note?.scope === 'lift' ? ' Leave "later" empty: they asked about this lift only.' : ''}` },
       { role: 'user', content: L.join('\n') },
     ], { json: true, model: S.ai.liveModel || S.ai.model, signal: ctl.signal, kind: 'live', quick: true });
   } catch (err) { throw new Error(err.name === 'AbortError' ? 'The coach took too long.' : err.message); } finally { clearTimeout(t); }
   const j = extractJSON(text);
   if (!j || !j.say) throw new Error('The coach sent back nothing usable.');
-  const num = x => +x > 0 ? +x : null;
+  const num = x => +x > 0 ? +x : null, line = x => S.mantra.on && typeof x === 'string' && x.trim() ? prose(x, LINE_MAX) : null;
+  const rest = x => +x > 0 ? Math.max(30, Math.min(600, Math.round(+x))) : null, count = (x, min) => x != null && x !== '' && isFinite(+x) && +x >= min ? Math.min(12, Math.round(+x)) : null;
+  const whole = x => note && x ? { rest: rest(x.rest), count: count(x.count, 1), mantra: line(x.mantra) } : null;
+  const lift = whole(j.lift);
   return { src: 'coach', say: prose(j.say),
-    sets: (Array.isArray(j.sets) ? j.sets : []).map(x => ({ set: Math.round(+x.set), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps), mantra: S.mantra.on && typeof x.mantra === 'string' && x.mantra.trim() ? prose(x.mantra, LINE_MAX) : null })).filter(x => x.set > 0 && (x.w || x.r || x.mantra)),
-    later: (Array.isArray(j.later) ? j.later : []).map(x => ({ name: String(x.name || ''), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps) })).filter(x => x.name && (x.w || x.r)) };
+    ...(lift && (lift.rest || lift.count || lift.mantra) ? { lift } : {}),
+    sets: (Array.isArray(j.sets) ? j.sets : []).map(x => ({ set: Math.round(+x.set), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps), mantra: line(x.mantra) })).filter(x => x.set > 0 && (x.w || x.r || x.mantra)),
+    later: (Array.isArray(j.later) ? j.later : []).map(x => ({ name: String(x.name || ''), w: num(x.weight), r: num(x.reps) && Math.round(+x.reps), ...(note ? { rest: rest(x.rest), count: count(x.count, 0), mantra: line(x.mantra) } : {}) })).filter(x => x.name && (x.w || x.r || x.rest || x.count != null || x.mantra)) };
 }
 
 // Read a cardio session off a screenshot (Apple Fitness / Health summary) with a vision model.
